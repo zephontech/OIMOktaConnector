@@ -1,0 +1,15 @@
+# Maven build output
+**/target/
+OktaConn/build/
+
+# Local Okta configuration and credentials
+OktaTester/config.properties
+OktaTester/config.lab.properties
+*.p12
+*.jks
+*.pem
+*.key
+
+# Keep generated key material private while tracking the setup script.
+okta-connector-keys/*
+!okta-connector-keys/create-keystore.sh

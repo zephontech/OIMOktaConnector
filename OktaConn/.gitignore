@@ -1,0 +1,10 @@
+/build/
+*.p12
+*.jks
+*.pem
+*.key
+OktaTester/target/
+OktaTester/config.properties
+OktaTester/config.lab.properties
+
+target/

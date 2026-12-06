@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<application>
+    <applicationName>OktaUsers</applicationName>
+    <applicationDisplayName>Okta Users</applicationDisplayName>
+    <description>Okta user provisioning and full account reconciliation</description>
+    <connectorDisplayName>Okta Users ICF</connectorDisplayName>
+    <connectorVersion>1.3.0</connectorVersion>
+    <disconnected>false</disconnected>
+    <basicConfigurations>
+        <basicConfig name="authenticationType" dataType="String" required="false" value="okta_oauth" helpText="okta_oauth or custom"/>
+        <basicConfig name="orgUrl" dataType="String" required="true" value="" helpText="HTTPS origin of the Okta organization"/>
+        <basicConfig name="clientId" dataType="String" required="false" value="" helpText="Okta API Services client ID"/>
+        <basicConfig name="keyId" dataType="String" required="false" value="" helpText="Registered signing key ID"/>
+        <basicConfig name="keyStorePath" dataType="String" required="false" value="" helpText="Absolute PKCS12 path on the connector host"/>
+        <basicConfig name="keyAlias" dataType="String" required="false" value="" helpText="Signing key alias"/>
+        <basicConfig name="keyStorePassword" dataType="GuardedString" required="false" encrypted="true" value="" helpText="PKCS12 keystore password"/>
+        <basicConfig name="Connector Server Name" required="false" value=""/>
+        <basicConfig name="customAuthSecrets" dataType="GuardedString" required="false" encrypted="true" value="" helpText="Confidential JSON object of parameters for the custom class"/>
+    </basicConfigurations>
+    <advanceConfigurations>
+        <advanceConfig name="customProfileAttributes" dataType="String[]" required="false" value="" helpText="Optional Okta user profile string fields, using their API names"/>
+        <advanceConfig name="customAuthClassName" dataType="String" required="false" value="" helpText="Fully qualified class name for custom authentication"/>
+        <advanceConfig name="customAuthConfigParams" dataType="String[]" required="false" value="" helpText="Non-secret name=value parameters for the custom class"/>
+        <advanceConfig name="Bundle Name" required="false" value="org.identityconnectors.okta"/>
+        <advanceConfig name="Bundle Version" required="false" value="1.3.0"/>
+        <advanceConfig name="Connector Name" required="false" value="org.identityconnectors.okta.OktaConnector"/>
+        <advanceConfig name="scopes" dataType="String" required="false" value="okta.users.read okta.users.manage okta.groups.read okta.groups.manage"/>
+        <advanceConfig name="pageSize" dataType="int" required="false" value="100"/>
+        <advanceConfig name="timeoutMillis" dataType="int" required="false" value="30000"/>
+        <advanceConfig name="activateOnCreate" dataType="boolean" required="false" value="false"/>
+        <advanceConfig name="sendActivationEmail" dataType="boolean" required="false" value="true"/>
+    </advanceConfigurations>
+    <objectClass name="User">
+        <provisioningConfig>
+            <accountName/>
+            <transformationScript/>
+            <capabilities>
+                <capability actionName="create" enabled="true"/>
+                <capability actionName="update" enabled="true"/>
+                <capability actionName="delete" enabled="false"/>
+                <capability actionName="disable" enabled="true"/>
+                <capability actionName="enable" enabled="true"/>
+            </capabilities>
+        </provisioningConfig>
+        <reconConfig>
+            <reconJobDetails>
+                <jobDetail jobName="Okta Target User Reconciliation" mode="Full">
+                    <parametersList>
+                        <parameter name="Application Name" dataType="String" helpText="Application Name" value=""/>
+                        <parameter name="Scheduled Task Name" dataType="String" helpText="Scheduled Task Name" value="Okta Target User Reconciliation"/>
+                        <parameter name="Object Type" dataType="String" helpText="Object Type" value="User"/>
+                    </parametersList>
+                </jobDetail>
+                <jobDetail jobName="Okta Target Group Lookup Reconciliation" mode="Entitlement">
+                    <parametersList>
+                        <parameter name="Application Name" dataType="String" helpText="Application Name" value=""/>
+                        <parameter name="Scheduled Task Name" dataType="String" helpText="Scheduled Task Name" value="Okta Target Group Lookup Reconciliation"/>
+                        <parameter name="Lookup Name" dataType="String" helpText="Lookup Name" value="Lookup.Okta.Groups"/>
+                        <parameter name="Object Type" dataType="String" helpText="Object Type" value="__GROUP__"/>
+                        <parameter name="Code Key Attribute" dataType="String" helpText="Code Key Attribute" value="__UID__"/>
+                        <parameter name="Decode Attribute" dataType="String" helpText="Decode Attribute" value="__NAME__"/>
+                    </parametersList>
+                </jobDetail>
+            </reconJobDetails>
+            <identityCorrelationRule ruleOperator="OR">
+                <ruleElement elementOperator="Equals" targetAttribute="__NAME__" transformName="None" userAttribute="User Login"/>
+            </identityCorrelationRule>
+            <situationResponses>
+                <situationResponse response="None" situation="No Matches Found"/>
+                <situationResponse response="Establish Link" situation="One Entity Match Found"/>
+                <situationResponse response="Establish Link" situation="One Process Match Found"/>
+            </situationResponses>
+        </reconConfig>
+        <form name="Okta Account">
+            <schemaAttributes>
+                <schemaAttribute name="__UID__" displayName="Okta User ID" dataType="String" fieldType="DOField" keyField="true" length="300" provisionable="true" reconcileable="true"/>
+                <schemaAttribute name="__NAME__" displayName="Okta Login" dataType="String" fieldType="TextField" length="256" provisionable="true" reconcileable="true" required="true"/>
+                <schemaAttribute name="firstName" displayName="First Name" dataType="String" fieldType="TextField" length="256" provisionable="true" reconcileable="true" required="true"/>
+                <schemaAttribute name="lastName" displayName="Last Name" dataType="String" fieldType="TextField" length="256" provisionable="true" reconcileable="true" required="true"/>
+                <schemaAttribute name="email" displayName="Email" dataType="String" fieldType="TextField" length="256" provisionable="true" reconcileable="true" required="true"/>
+                <schemaAttribute name="department" displayName="Department" dataType="String" fieldType="TextField" length="256" provisionable="true" reconcileable="true"/>
+                <schemaAttribute name="title" displayName="Title" dataType="String" fieldType="TextField" length="256" provisionable="true" reconcileable="true"/>
+                <schemaAttribute name="__ENABLE__" displayName="Account Status" dataType="String" fieldType="TextField" length="25" reconcileable="true"/>
+                <schemaAttribute name="status" displayName="Okta Status" dataType="String" fieldType="TextField" length="32" reconcileable="true"/>
+                <schemaAttribute name="lastUpdated" displayName="Okta Last Updated" dataType="String" fieldType="TextField" length="40" reconcileable="true"/>
+            </schemaAttributes>
+            <form name="Groups">
+                <schemaAttributes>
+                    <schemaAttribute name="groups" displayName="Group" dataType="String" fieldType="LookupField" length="200" advanceFlags="LOOKUP" listOfValues="Lookup.Okta.Groups" entitlement="true" keyField="true" provisionable="true" reconcileable="true"/>
+                </schemaAttributes>
+            </form>
+        </form>
+    </objectClass>
+    <organizations>
+        <organization heirarchy="true" name="Top" type="System"/>
+    </organizations>
+    <status>ACTIVE</status>
+</application>

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<connector orderid="1" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+           xsi:noNamespaceSchemaLocation=".\ConnectorSchema.xsd">
+    <connector-name>Okta Users ICF</connector-name>
+    <connector-version>1.3.0</connector-version>
+    <filecopy>
+        <destination folder="bundles">
+            <file>org.identityconnectors.okta-1.3.0.jar</file>
+        </destination>
+    </filecopy>
+    <configuration>
+        <source folder="xml">
+            <file>OktaUsers-ConnectorConfig.xml</file>
+        </source>
+    </configuration>
+</connector>

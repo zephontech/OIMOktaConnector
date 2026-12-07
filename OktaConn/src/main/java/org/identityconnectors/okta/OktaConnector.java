@@ -12,6 +12,7 @@ import java.util.Locale;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.identityconnectors.common.logging.Log;
 import org.identityconnectors.framework.common.exceptions.ConfigurationException;
 import org.identityconnectors.framework.common.exceptions.ConnectorException;
 import org.identityconnectors.framework.common.exceptions.ConnectorIOException;
@@ -47,6 +48,7 @@ import org.identityconnectors.framework.spi.operations.UpdateOp;
         displayNameKey = "connector.display",
         messageCatalogPaths = "org/identityconnectors/okta/Messages")
 public final class OktaConnector implements PoolableConnector, SchemaOp, TestOp, SearchOp<String>, CreateOp, UpdateOp {
+    private static final Log LOG = Log.getLog(OktaConnector.class);
     private static final String ENABLE = OperationalAttributes.ENABLE_NAME;
     private static final String STATUS = "status";
     private static final String LAST_UPDATED = "lastUpdated";
@@ -124,6 +126,9 @@ public final class OktaConnector implements PoolableConnector, SchemaOp, TestOp,
         for (String name : REQUIRED_PROFILE) {
             requireText(profile, name);
         }
+        if (LOG.isOk()) {
+            LOG.ok("Creating Okta user with profile values: {0}", profile);
+        }
         Boolean enabled = enabledValue(attributes);
         boolean activate = enabled == null ? configuration.getActivateOnCreate() : enabled;
         String uid = responseText(client.createUser(profile, activate), "id");
@@ -139,6 +144,9 @@ public final class OktaConnector implements PoolableConnector, SchemaOp, TestOp,
         requireAccount(objectClass);
         String id = uid.getUidValue();
         ObjectNode profile = buildProfile(attributes);
+        if (profile.size() > 0 && LOG.isOk()) {
+            LOG.ok("Updating Okta user {0} with profile values: {1}", id, profile);
+        }
         Boolean enable = enabledValue(attributes);
         String transition = null;
         if (enable != null) {

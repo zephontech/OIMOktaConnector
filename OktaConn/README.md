@@ -42,7 +42,9 @@ The organization uses a unique login for each identity, even when multiple ident
 
 For this connector, map the OIG **User Login** identity attribute to the account form's **Okta Login** (`__NAME__`), which the connector sends as `profile.login`. Map the OIG **Email** attribute to **Email** (`email`), which is sent as `profile.email`. The connector returns Okta's generated `id` as `__UID__`; do not use email as the account key. The provisioning Groovy transformation follows these mappings and preserves the email even when it is shared.
 
-Okta's default username format restriction requires email format. To provision identifiers such as `1A2A`, open **Directory → Profile Editor → Okta User (default) → Username → Format restrictions** and select **None** or a custom character restriction. The sandbox currently uses **None**. Usernames must still be non-empty and unique. For production, prefer a custom restriction that allows only the organization's login characters. [Okta username format restrictions](https://help.okta.com/en-us/Content/topics/users-groups-profiles/usgp-create-character-restriction.htm)
+Okta's default username format restriction requires email format. To allow a non-email login such as `1A2A`, open **Directory → Profile Editor**, select **Okta → Okta User (default) → Profile**, and click the information icon for **Username**. Under **Format restrictions**, choose **None** or **Custom character restriction**, define the allowed characters, then save the attribute. The sandbox currently uses **None**. This removes the email-format check, but usernames must still be non-empty and unique. For production, prefer a custom restriction that allows only the organization's login characters. This is a user-profile format setting; it is separate from self-service registration and sign-in policies. [Okta username format restrictions](https://help.okta.com/en-us/Content/topics/users-groups-profiles/usgp-create-character-restriction.htm)
+
+For OIM's out-of-the-box Okta connector, when Okta retains its default email-format username requirement, map the connector's **Login** source to the OIM `USR Email` attribute. After changing Okta's username format restriction to allow non-email values, **Login** can map to the OIM source attribute that represents the organization's chosen unique login (for example, `USR Login`). Keep the **Email** mapping pointed at the user's contact email; it can be shared when the Okta username policy permits it.
 
 Okta self-service registration enforces uniqueness for primary email addresses. If identities with shared email are created through OIG provisioning, use that flow and avoid a registration policy that requires each primary email to be unique. [Okta self-service registration](https://help.okta.com/en-us/Content/Topics/users-groups-profiles/usgp-self-service-registration.htm)
 
@@ -67,9 +69,36 @@ If your OIG release requires classic ICF deployment, upload the JAR as an ICF bu
 
 ## Add a custom profile field
 
-1. Confirm that the optional String field already exists on the relevant Okta user profile type. Use the API name exactly as defined in Okta, such as `rabbitcompany`. [Okta custom user attributes](https://help.okta.com/en-us/Content/topics/users-groups-profiles/usgp-add-custom-user-attributes.htm)
-2. In the OIG Target application under **Advanced Settings**, add that API name as an entry in `customProfileAttributes`. The connector advertises configured fields in its schema and reads and writes them inside the Okta `profile` object. Add fields through configuration after deploying this release.
-3. In the OIG account schema, add a String attribute with the same target name. For Rabbit Company, use the display name and identity attribute `RABBITCompany` if you want provisioning from that OIG identity field. Enable **Provision Field**, **Recon Field**, or both based on your mapping. Run the **Form Upgrade Job** before updating existing accounts if you added a provisionable field to an existing application. [Oracle Application Onboarding](https://docs.oracle.com/en/middleware/idm/identity-governance/14.1.2/omusg/managing-application-onboarding.html)
+1. In the Okta Admin Console, go to **Directory → Profile Editor**. Select **Okta** in the profile filters, then click **Profile** for **Okta User (default)** (or **User (default)** if that is the available label).
+2. Click **Add Attribute**. Choose a data type (use **string** for connector custom profile fields), enter a display name and a variable name, and optionally add a description, length limits, allowed values, a default, or a required/unique restriction. Save the attribute. The variable name is the profile API property used by the connector. [Okta custom user attributes](https://help.okta.com/oie/en-us/content/Topics/users-groups-profiles/usgp-add-custom-user-attributes.htm)
+3. Open a test user's profile and set a value for the new field. For the sandbox test, the variable name is `rabbitCompany`; user `1A2A3A4B` has `rabbitCompany` set to `1A2A3A4B`, confirmed with the tester's `get-user` command.
+4. In the OIG Target application under **Advanced Settings**, add the exact Okta variable name as an entry in `customProfileAttributes` (for example, `rabbitCompany`). The connector advertises configured fields in its schema and reads and writes them inside the Okta `profile` object. Add fields through configuration after deploying this release.
+5. In the OIG account schema, add a String attribute for this target field. Map it to the intended OIG identity attribute if provisioning should populate it. Enable **Provision Field**, **Recon Field**, or both according to the test. Run the **Form Upgrade Job** before updating existing accounts if you added a provisionable field to an existing application. [Oracle Application Onboarding](https://docs.oracle.com/en/middleware/idm/identity-governance/14.1.2/omusg/managing-application-onboarding.html)
+
+### OIM process-form update steps
+
+For the OIM process form and provisioning Groovy script, use this sequence when adding the corresponding custom attribute:
+
+1. Add the attribute to the process form schema.
+2. Set the required options on the schema attribute (for example, whether it is required and provisionable).
+3. Add the attribute mapping to the provisioning Groovy script.
+4. Apply the changes.
+5. Update the process-form version for every process record so it matches the version in the SDK table.
+6. Restart OIM; this is recommended.
+
+### OIM sandbox and request-form rollout
+
+After the restart, publish the updated custom attribute through a sandbox and verify both provisioning and reconciliation:
+
+1. In Sysadmin, create a sandbox.
+2. Create a new request form for the Okta application. Confirm that the new custom attributes appear on the form.
+3. Apply the request-form changes.
+4. Publish the sandbox.
+5. Open the Okta application instance.
+6. Change its form name to the newly created request form.
+7. Apply the application-instance changes.
+8. Submit and test a provisioning request for the custom attribute.
+9. Run reconciliation and confirm that the attribute is returned to OIM.
 
 Configure any production-specific value transformations in OIG. For an optional profile field, an update leaves omitted fields alone and sends JSON `null` when the attribute is explicitly cleared. The list is for optional string attributes. Duplicate names and names that collide with the connector schema are rejected.
 

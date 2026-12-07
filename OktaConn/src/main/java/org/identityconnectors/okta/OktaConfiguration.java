@@ -25,7 +25,7 @@ public final class OktaConfiguration extends AbstractConfiguration {
     private String scopes = "okta.users.read okta.users.manage okta.groups.read okta.groups.manage";
     private int pageSize = 100;
     private int timeoutMillis = 30000;
-    private boolean activateOnCreate;
+    private boolean activateOnCreate = true;
     private boolean sendActivationEmail = true;
 
     @Override

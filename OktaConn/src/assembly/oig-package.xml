@@ -22,5 +22,10 @@
             <outputDirectory>xml</outputDirectory>
             <filtered>false</filtered>
         </fileSet>
+        <fileSet>
+            <directory>oig/scripts</directory>
+            <outputDirectory>scripts</outputDirectory>
+            <filtered>false</filtered>
+        </fileSet>
     </fileSets>
 </assembly>

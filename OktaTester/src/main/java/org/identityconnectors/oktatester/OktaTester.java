@@ -76,7 +76,7 @@ public final class OktaTester {
         String command = options.remove("_command");
         String allowed;
         switch (command) {
-            case "get-user": case "delete-user": allowed = "user"; break;
+            case "get-user": case "delete-user": case "list-user-groups": allowed = "user"; break;
             case "list-users": allowed = ""; break;
             case "create-user": allowed = "login first-name last-name email"; break;
             case "create-group": allowed = "name description"; break;
@@ -91,6 +91,9 @@ public final class OktaTester {
         switch (command) {
             case "list-users":
                 print(listUsers());
+                break;
+            case "list-user-groups":
+                print(listUserGroups(requiredOption(options, "user")));
                 break;
             case "get-user":
                 print(request("GET", "/api/v1/users/" + segment(requiredOption(options, "user")), null));
@@ -140,6 +143,18 @@ public final class OktaTester {
             next = nextLink(page);
         }
         return users;
+    }
+
+    private ArrayNode listUserGroups(String user) throws Exception {
+        ArrayNode groups = JSON.createArrayNode();
+        URI next = org.resolve("/api/v1/users/" + segment(user) + "/groups?limit=200");
+        while (next != null) {
+            JsonNode page = requestPage(next);
+            if (!page.isArray()) throw new IOException("Okta user groups response was not an array");
+            groups.addAll((ArrayNode) page);
+            next = nextLink(page);
+        }
+        return groups;
     }
 
     private URI nextLink(JsonNode ignored) throws Exception {
@@ -289,6 +304,7 @@ public final class OktaTester {
         System.out.println("Usage: java -jar okta-tester.jar --config config.properties <command> [options]");
         System.out.println("  get-user --user <id-or-login>");
         System.out.println("  list-users");
+        System.out.println("  list-user-groups --user <id-or-login>");
         System.out.println("  create-user --login <login> --first-name <name> --last-name <name> --email <email>");
         System.out.println("  create-group --name <name> [--description <description>]");
         System.out.println("  add-group --user <id> --group <group-id>");

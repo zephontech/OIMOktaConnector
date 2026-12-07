@@ -420,6 +420,13 @@ final class OktaClient {
                 if (SAFE_ERROR_VALUE.matcher(code).matches()) {
                     message.append(", ").append(code);
                 }
+                appendErrorDetail(message, "detail", error.path("errorSummary"));
+                JsonNode causes = error.path("errorCauses");
+                if (causes.isArray()) {
+                    for (JsonNode cause : causes) {
+                        appendErrorDetail(message, "cause", cause.path("errorSummary"));
+                    }
+                }
             }
         } catch (IOException ignored) {
             // Error bodies may be empty or non-JSON.
@@ -429,6 +436,22 @@ final class OktaClient {
             message.append(", request ").append(requestId);
         }
         return message.append(").").toString();
+    }
+
+    private static void appendErrorDetail(StringBuilder message, String label, JsonNode value) {
+        if (!value.isTextual()) {
+            return;
+        }
+        String detail = value.textValue();
+        if (detail == null || detail.trim().isEmpty()) {
+            return;
+        }
+        StringBuilder safe = new StringBuilder();
+        for (int i = 0; i < detail.length() && safe.length() < 512; i++) {
+            char character = detail.charAt(i);
+            safe.append(Character.isISOControl(character) ? ' ' : character);
+        }
+        message.append(", ").append(label).append(": ").append(safe.toString().trim());
     }
 
     static JsonNode json(Response response) {

@@ -33,8 +33,18 @@ Set `authenticationType` to `okta_oauth` or use its default. Create an Okta **AP
 | `keyStorePassword` | Confidential `GuardedString` for the keystore and key entry |
 | `scopes` | Defaults to `okta.users.read okta.users.manage okta.groups.read okta.groups.manage` for account and group provisioning |
 | `pageSize`, `timeoutMillis` | Defaults to `100` and `30000` |
-| `activateOnCreate` | Defaults to `false`. Set `__ENABLE__` at create time to override per account |
+| `activateOnCreate` | Defaults to `true`. Set `false` to leave new accounts staged; `__ENABLE__` at create time can override per account |
 | `sendActivationEmail` | Defaults to `true` for explicit activation. Use `false` only if the tenant can complete enrollment without the activation email. The connector does not return activation links |
+
+## Non-email usernames and shared email addresses
+
+The organization uses a unique login for each identity, even when multiple identities share the same email address. In Okta, `profile.login` is the username and must be unique; `profile.email` is a separate contact address and does not need to be unique. Okta also assigns each account its own immutable `id`. [Okta data model](https://developer.okta.com/docs/concepts/okta-data-model/) · [Okta Users API](https://developer.okta.com/docs/api/openapi/okta-management/management/tags/user)
+
+For this connector, map the OIG **User Login** identity attribute to the account form's **Okta Login** (`__NAME__`), which the connector sends as `profile.login`. Map the OIG **Email** attribute to **Email** (`email`), which is sent as `profile.email`. The connector returns Okta's generated `id` as `__UID__`; do not use email as the account key. The provisioning Groovy transformation follows these mappings and preserves the email even when it is shared.
+
+Okta's default username format restriction requires email format. To provision identifiers such as `1A2A`, open **Directory → Profile Editor → Okta User (default) → Username → Format restrictions** and select **None** or a custom character restriction. The sandbox currently uses **None**. Usernames must still be non-empty and unique. For production, prefer a custom restriction that allows only the organization's login characters. [Okta username format restrictions](https://help.okta.com/en-us/Content/topics/users-groups-profiles/usgp-create-character-restriction.htm)
+
+Okta self-service registration enforces uniqueness for primary email addresses. If identities with shared email are created through OIG provisioning, use that flow and avoid a registration policy that requires each primary email to be unique. [Okta self-service registration](https://help.okta.com/en-us/Content/Topics/users-groups-profiles/usgp-self-service-registration.htm)
 
 ## Optional custom authentication
 
@@ -50,6 +60,8 @@ For custom authentication deployments, include the provider and its runtime depe
 2. Enter the connection settings and run **Test Connection**. Confirm the resolved bundle name is `org.identityconnectors.okta` or `org.identityconnectors.okta.customauth`, the version is `1.3.0`, and the class is `org.identityconnectors.okta.OktaConnector`.
 3. Review form mappings and identity correlation before publishing. The template uses Okta `id` as the account key (`__UID__`) and maps `profile.login` to `__NAME__`. The initial owner correlation compares Okta login to OIG User Login. Adjust that rule if your directory uses a different identifier.
 4. Run the Target User Reconciliation job manually before scheduling it. Set a small page size for the first test and confirm that records on subsequent pages, including a deprovisioned account if available, arrive under the right OIG identities. Then create a staged test user, activate it, rename its login, and confirm that reconciliation preserves its account link. [Oracle Application Onboarding](https://docs.oracle.com/en/middleware/idm/identity-governance/14.1.2/omusg/managing-application-onboarding.html)
+
+The target template includes an OIG Groovy provisioning transformation. On account creation, it fills blank Okta Login, First Name, Last Name, Email, Department, and Title fields from the beneficiary's OIG identity; values entered on the provisioning form are preserved. The standalone script is packaged at `scripts/OktaUsers-provisioning.groovy`. This transformation runs before connector provisioning; it does not create classic Design Console prepopulate adapters or populate the visible request form.
 
 If your OIG release requires classic ICF deployment, upload the JAR as an ICF bundle and use the template as a reference for the IT resource, provisioning mappings, and full Search reconciliation job. [Oracle custom connector integration](https://docs.oracle.com/en/middleware/idm/identity-governance/14.1.2/omdev/developing-identity-connectors-using-java.html)
 

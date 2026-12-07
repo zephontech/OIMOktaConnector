@@ -27,13 +27,37 @@
         <advanceConfig name="scopes" dataType="String" required="false" value="okta.users.read okta.users.manage okta.groups.read okta.groups.manage"/>
         <advanceConfig name="pageSize" dataType="int" required="false" value="100"/>
         <advanceConfig name="timeoutMillis" dataType="int" required="false" value="30000"/>
-        <advanceConfig name="activateOnCreate" dataType="boolean" required="false" value="false"/>
+        <advanceConfig name="activateOnCreate" dataType="boolean" required="false" value="true"/>
         <advanceConfig name="sendActivationEmail" dataType="boolean" required="false" value="true"/>
     </advanceConfigurations>
     <objectClass name="User">
         <provisioningConfig>
             <accountName/>
-            <transformationScript/>
+            <transformationScript><![CDATA[
+/*
+ * Fill blank Okta account fields from the OIG beneficiary during create.
+ * Explicitly supplied provisioning-form values take precedence.
+ */
+if (binding.variables.containsKey("context") && context != null
+        && context.operationType == "create" && context.beneficiary != null) {
+    def beneficiary = context.beneficiary
+
+    def fillIfBlank = { currentValue, identityAttribute ->
+        if (currentValue == null || currentValue.toString().trim().isEmpty()) {
+            def sourceValue = beneficiary.getAttribute(identityAttribute)
+            return sourceValue == null ? currentValue : sourceValue
+        }
+        return currentValue
+    }
+
+    Okta_Login = fillIfBlank(Okta_Login, "User Login")
+    First_Name = fillIfBlank(First_Name, "First Name")
+    Last_Name = fillIfBlank(Last_Name, "Last Name")
+    Email = fillIfBlank(Email, "Email")
+    Department = fillIfBlank(Department, "Department")
+    Title = fillIfBlank(Title, "Title")
+}
+]]></transformationScript>
             <capabilities>
                 <capability actionName="create" enabled="true"/>
                 <capability actionName="update" enabled="true"/>

@@ -212,7 +212,7 @@ public final class OktaConnectorSmokeTest {
 
     private APIConfiguration configuration(String jarPath) throws IOException {
         ConnectorInfo info = ConnectorInfoManagerFactory.getInstance().getLocalManager(Paths.get(jarPath).toUri().toURL())
-                .findConnectorInfo(new ConnectorKey(bundleName, "1.3.0",
+                .findConnectorInfo(new ConnectorKey(bundleName, "1.3.1",
                         "org.identityconnectors.okta.OktaConnector"));
         check(info != null, "bundled connector can be discovered");
         APIConfiguration config = info.createDefaultAPIConfiguration();

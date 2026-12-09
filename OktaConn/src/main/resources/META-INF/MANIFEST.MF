@@ -1,5 +1,5 @@
 Manifest-Version: 1.0
 ConnectorBundle-FrameworkVersion: 1.4
 ConnectorBundle-Name: org.identityconnectors.okta
-ConnectorBundle-Version: 1.3.0
+ConnectorBundle-Version: 1.3.1
 

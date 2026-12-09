@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xl-ddm-data version="12.2.1.4.0" user="XELSYSADM" database="" exported-date="1373401392104" description="oimutiljobs">
+  <scheduledTask repo-type="MDS" name="InsertOktaGroups" mds-path="/custom" mds-file="InsertOktaGroups.xml">
+    <completeXml>
+      <scheduledTasks xmlns="http://xmlns.oracle.com/oim/scheduler">
+        <task>
+      <name>InsertOktaGroups</name>
+      <class>tech.zephon.oim.okta.tasks.InsertOktaGroups</class>
+      <description>InsertOktaGroups</description>
+      <retry>0</retry>
+      <parameters>
+         <string-param required="true" helpText="The name of the Okta Application Instance (e.g., OktaStage)">Application Name</string-param>
+         <string-param required="false" helpText="Set true only when an empty Okta group snapshot is intentional; defaults to false">Allow Empty Groups</string-param>
+      </parameters>
+   </task>
+      </scheduledTasks>
+    </completeXml>
+  </scheduledTask>
+</xl-ddm-data>

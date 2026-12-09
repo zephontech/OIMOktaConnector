@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xl-ddm-data version="12.2.1.4.0" user="XELSYSADM" database="" exported-date="1373401392104" description="oimutiljobs">
+  <scheduledTask repo-type="MDS" name="DeleteSingleUser" mds-path="/custom" mds-file="DeleteSingleUser.xml">
+    <completeXml>
+      <scheduledTasks xmlns="http://xmlns.oracle.com/oim/scheduler">
+        <task>
+      <name>DeleteSingleUser</name>
+      <class>tech.zephon.oim.okta.tasks.DeleteSingleUser</class>
+      <description>DeleteSingleUser</description>
+      <retry>0</retry>
+      <parameters>
+          <string-param helpText="Okta User GUID" encrypted="false" required="true">Okta User GUID</string-param>
+         <string-param helpText="Okta User ID" encrypted="false" required="true">Okta User ID</string-param>
+         <string-param helpText="Okta User Email" encrypted="false" required="true">Okta User Email</string-param>
+      </parameters>
+   </task>
+      </scheduledTasks>
+    </completeXml>
+  </scheduledTask>
+</xl-ddm-data>

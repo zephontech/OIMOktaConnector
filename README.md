@@ -4,3 +4,4 @@ This repository contains an Okta connector for Oracle Identity Manager / Oracle 
 
 - [Okta OIG Connector](OktaConn/README.md)
 - [Okta Tester](OktaTester/README.md)
+- [Okta Full Recon Scheduled Tasks](OktaFullRecon/README.md)

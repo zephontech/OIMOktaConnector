@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xl-ddm-data version="12.2.1.4.0" user="XELSYSADM" database="" exported-date="1775491604749" description="oktacustomrecon">
+	<scheduledTask repo-type="MDS" name="Okta Custom Search Recon Task" mds-path="/custom" mds-file="OktaCustomRecon.xml">
+		<completeXml>
+			<scheduledTasks xmlns="http://xmlns.oracle.com/oim/scheduler">
+				<task>
+					<name>Okta Custom Search Recon Task</name>
+					<class>tech.zephon.oim.okta.tasks.OktaCustomRecon</class>
+					<description>Custom Recon task that merges Okta REST users with DB group memberships.</description>
+					<retry>0</retry>
+					<parameters>
+						<!-- Standard AbstractReconTask Parameters -->
+						<string-param helpText="Application Name" encrypted="false" required="true">Application Name</string-param>
+						<string-param helpText="Object Type" encrypted="false" required="true">Object Type</string-param>
+						<string-param helpText="Scheduled Task Name" encrypted="false" required="true">Scheduled Task Name</string-param>
+						<string-param helpText="Filter" encrypted="false" required="false">Filter</string-param>
+						<string-param helpText="Incremental Recon Attribute" required="false">Incremental Recon Attribute</string-param>
+						<string-param helpText="Latest Token" encrypted="false" required="false">Latest Token</string-param>
+					</parameters>
+				</task>
+			</scheduledTasks>
+		</completeXml>
+	</scheduledTask>
+</xl-ddm-data>

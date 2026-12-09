@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<oimplugins>
+	<plugins pluginpoint="oracle.iam.scheduler.vo.TaskSupport">
+		<plugin pluginclass="tech.zephon.oim.okta.tasks.MasterJobScheduledTask" version="0.1" name="MasterJobScheduledTask"/>
+		<plugin pluginclass="tech.zephon.oim.okta.tasks.RemoveDeprovisionedAccounts" version="0.1" name="RemoveDeprovisionedAccounts"/>
+                <plugin pluginclass="tech.zephon.oim.okta.tasks.ReconSingleUser" version="0.1" name="ReconSingleUser"/>
+		<plugin pluginclass="tech.zephon.oim.okta.tasks.DeleteSingleUser" version="0.1" name="DeleteSingleUser"/>
+                <plugin pluginclass="tech.zephon.oim.okta.tasks.InsertOktaGroups" version="0.1" name="InsertOktaGroups"/>
+                <plugin pluginclass="tech.zephon.oim.okta.tasks.OktaCustomRecon" version="0.1" name="OktaCustomRecon"/>
+	</plugins>
+</oimplugins>

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xl-ddm-data version="12.2.1.4.0" user="XELSYSADM" database="" exported-date="1373401392104" description="oimutiljobs">
+  <scheduledTask repo-type="MDS" name="DLAOktaDeprovisionedAccounts" mds-path="/custom" mds-file="DLAOktaDeprovisionedAccounts.xml">
+    <completeXml>
+      <scheduledTasks xmlns="http://xmlns.oracle.com/oim/scheduler">
+        <task>
+      <name>DLAOktaDeprovisionedAccounts</name>
+      <class>tech.zephon.oim.okta.tasks.RemoveDeprovisionedAccounts</class>
+      <description>DLAOktaDeprovisionedAccounts</description>
+      <retry>0</retry>
+      <parameters>
+         <string-param helpText="Application Name" encrypted="false" required="true">Application Name</string-param>
+         <string-param helpText="OIM DataSource Name" encrypted="false" required="true">OIM DataSource Name</string-param>
+      </parameters>
+   </task>
+      </scheduledTasks>
+    </completeXml>
+  </scheduledTask>
+</xl-ddm-data>

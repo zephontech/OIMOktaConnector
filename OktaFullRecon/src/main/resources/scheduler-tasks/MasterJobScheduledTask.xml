@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xl-ddm-data version="12.2.1.4.0" user="XELSYSADM" database="" exported-date="0" description="Okta master job scheduler">
+  <scheduledTask repo-type="MDS" name="MasterJobScheduler" mds-path="/custom" mds-file="MasterJobScheduledTask.xml">
+    <completeXml>
+      <scheduledTasks xmlns="http://xmlns.oracle.com/oim/scheduler">
+        <task>
+          <name>MasterJobScheduler</name>
+          <class>tech.zephon.oim.okta.tasks.MasterJobScheduledTask</class>
+          <description>Runs the Okta group refresh and account reconciliation in lookup order.</description>
+          <retry>5</retry>
+          <parameters>
+            <string-param required="true" helpText="Lookup whose numeric codes order the scheduled job names in Decode">Lookup Definition Name</string-param>
+            <string-param required="false" helpText="Job name to resume from after a failed child job">Last Failed Job Name</string-param>
+            <string-param required="true" helpText="Polling interval in seconds while waiting for each job">Sleep Time</string-param>
+            <string-param required="true" helpText="This scheduled job name, normally MasterJobScheduler">Schedule Job Name</string-param>
+          </parameters>
+        </task>
+      </scheduledTasks>
+    </completeXml>
+  </scheduledTask>
+</xl-ddm-data>

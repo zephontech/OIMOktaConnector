@@ -12,6 +12,8 @@
 						<!-- Standard AbstractReconTask Parameters -->
 						<string-param helpText="Application Name" encrypted="false" required="true">Application Name</string-param>
 						<string-param helpText="Object Type" encrypted="false" required="true">Object Type</string-param>
+						<string-param helpText="Logical child form name, needed only when the group entitlement mapping is ambiguous" encrypted="false" required="false">Group Child Form</string-param>
+						<string-param helpText="Logical reconciliation field for group memberships, needed only when the mapping is ambiguous" encrypted="false" required="false">Group Recon Field</string-param>
 						<string-param helpText="Scheduled Task Name" encrypted="false" required="true">Scheduled Task Name</string-param>
 						<string-param helpText="Filter" encrypted="false" required="false">Filter</string-param>
 						<string-param helpText="Incremental Recon Attribute" required="false">Incremental Recon Attribute</string-param>

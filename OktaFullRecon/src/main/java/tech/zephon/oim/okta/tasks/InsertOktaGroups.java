@@ -9,22 +9,16 @@ import javax.naming.Context;
 import javax.naming.InitialContext;
 import javax.sql.DataSource;
 
-import tech.zephon.oim.api.OIMITResources;
-
 import tech.zephon.oim.okta.utils.ClientHandler;
-import tech.zephon.oim.okta.utils.OIMSql;
+import tech.zephon.oim.okta.utils.OktaGroupSnapshots;
 import tech.zephon.oim.okta.utils.OktaUserOperations;
-import oracle.iam.application.api.ApplicationManager;
-import oracle.iam.application.vo.Application;
-import oracle.iam.application.vo.Attribute;
-import oracle.iam.application.vo.BasicAttribute;
 import oracle.iam.platform.Platform;
-import oracle.iam.scheduler.vo.TaskSupport;
+import oracle.iam.provisioning.api.ApplicationInstanceService;
 
 /**
  * Scheduled task to populate OKTA_USER_GROUPS staging table
  */
-public class InsertOktaGroups extends TaskSupport {
+public class InsertOktaGroups extends OktaRestTask {
     private Logger logger = Logger.getLogger(InsertOktaGroups.class.getName());
     
     private String applicationName;
@@ -33,12 +27,12 @@ public class InsertOktaGroups extends TaskSupport {
     private Map<String, Object> authParams = new HashMap();
 
     @Override
-    public void execute(HashMap hm) throws Exception {
+    protected void execute() {
         logger.info("========== InsertOktaGroups Task Starting: " + new Date() + " ==========");
         
         // validate ui parameters and get db connection
         try {
-            this.validate(hm);
+            this.validate(getAttributeMap());
         } catch (Exception e) {
             logger.error("Initialization error: " + e.getMessage());
             throw new RuntimeException(e);
@@ -48,15 +42,9 @@ public class InsertOktaGroups extends TaskSupport {
 
         // get okta api credentials from OIM application instance
         try {
-            ApplicationManager ams = Platform.getService(ApplicationManager.class);
-            Application app = ams.getApplication(this.applicationName);
-            List<Attribute> advattrs = app.getAdvanceConfig();
-            List<BasicAttribute> battrs = app.getBasicConfig();
-            this.authParams = ClientHandler.createAuthParams(advattrs, battrs);
-            
-            // get it resource key
-            OIMITResources itResHelper = new OIMITResources();
-            itResourceKey = itResHelper.getItResource(this.applicationName);
+            itResourceKey = Platform.getService(ApplicationInstanceService.class)
+                    .findApplicationInstanceByName(this.applicationName).getItResourceKey();
+            this.authParams = ClientHandler.createAuthParams(getITResource(itResourceKey));
             logger.info("Dynamically retrieved IT Resource Key: " + itResourceKey);
             
         } catch (Exception e) {
@@ -74,72 +62,45 @@ public class InsertOktaGroups extends TaskSupport {
 
         // process info
         OktaUserOperations oktaOps = new OktaUserOperations(this.authParams);
-        OIMSql sqlHelper = new OIMSql(this.oimDataSource);
+        OktaGroupSnapshots snapshots = new OktaGroupSnapshots(this.oimDataSource);
         long startMs = System.currentTimeMillis();
 
-        try {
-            // Fetch and validate the complete group listing before replacing the current snapshot.
-            logger.info("Step 1: Fetching groups from Okta...");
+        try (OktaGroupSnapshots.LockedSnapshot snapshot = snapshots.lock(itResourceKey)) {
+            logger.info("Fetching groups from Okta...");
             List<Map> groups = oktaOps.getAllGroups();
             if (groups == null || groups.isEmpty()) {
                 if (!this.allowEmptyGroups) {
                     throw new IllegalStateException("Okta returned no groups. Existing staging data was retained. "
                             + "Set 'Allow Empty Groups' to true only when an empty group snapshot is intentional.");
                 }
-                logger.warn("Okta returned no groups and Allow Empty Groups is true; replacing the staging snapshot with an empty set.");
+                logger.warn("Okta returned no groups and Allow Empty Groups is true; publishing an empty snapshot.");
             }
-
-            // Only truncate after the full group listing has been fetched and validated.
-            logger.info("Step 2: Truncating OKTA_USER_GROUPS table...");
-            sqlHelper.truncateOktaGroups();
-
             if (groups == null || groups.isEmpty()) {
-                logger.info("Staging table is now intentionally empty; no group memberships to insert.");
-                return;
+                groups = java.util.Collections.emptyList();
             }
 
-            logger.info("Found " + groups.size() + " groups. Streaming members with JDBC batching (batchSize=5000)...");
-
-            long insertCount = 0L;
-            boolean stopRequested = false;
-            try (OIMSql.BatchGroupInserter batchInserter = sqlHelper.createBatchGroupInserter(5000, 50000)) {
+            try (OktaGroupSnapshots.Draft draft = snapshot.beginDraft()) {
+                logger.info("Loading snapshot " + draft.id() + " for " + groups.size() + " groups...");
                 int groupIndex = 0;
                 for (Map group : groups) {
-                    if (this.isStop()) {
-                        logger.warn("Stop requested during InsertOktaGroups at group " + groupIndex + " of " + groups.size());
-                        stopRequested = true;
-                        break;
-                    }
-                    groupIndex++;
+                    checkStop();
                     String groupId = (String) group.get("id");
                     if (groupId == null || groupId.isEmpty()) {
-                        continue;
+                        throw new IllegalStateException("Okta returned a group without its ID");
                     }
-
-                    // prepend combine IT Resource Key and raw GUID (e.g., "127~00geq...")
-                    String prefixedGroupId = itResourceKey + "~" + groupId;
-
-                    // stream users for specific group directly into JDBC batch
-                    oktaOps.streamGroupMemberIds(groupId, prefixedGroupId, batchInserter);
-                    insertCount = batchInserter.getTotalInserted();
-
+                    oktaOps.streamGroupMemberIds(groupId, itResourceKey + "~" + groupId, draft);
+                    groupIndex++;
                     if (groupIndex % 50 == 0) {
                         logger.info("Progress: processed " + groupIndex + "/" + groups.size()
-                                + " groups (" + insertCount + " memberships queued)...");
+                                + " groups (" + draft.rowCount() + " memberships loaded)...");
                     }
                 }
-                batchInserter.flushAndCommit();
-                insertCount = batchInserter.getTotalInserted();
+                checkStop();
+                int changedUsers = snapshot.publish(draft);
+                long elapsedSec = (System.currentTimeMillis() - startMs) / 1000L;
+                logger.info("Published Okta group snapshot " + draft.id() + " with " + draft.rowCount()
+                        + " memberships and queued " + changedUsers + " changed users in " + elapsedSec + "s.");
             }
-
-            if (stopRequested) {
-                throw new IllegalStateException("InsertOktaGroups was stopped before all groups were processed. "
-                        + "The staging table is incomplete; rerun this task before account reconciliation.");
-            }
-
-            long elapsedSec = (System.currentTimeMillis() - startMs) / 1000L;
-            logger.info("Step 3: Complete. Successfully inserted " + insertCount
-                    + " membership records in " + elapsedSec + "s.");
         } catch (Exception e) {
             logger.error("ERROR during Okta API or Database operations", e);
             throw new RuntimeException(e);
@@ -150,7 +111,13 @@ public class InsertOktaGroups extends TaskSupport {
         logger.info("========== InsertOktaGroups Task Ending ==========");
     }
 
-    private void validate(HashMap hm) throws Exception {
+    private void checkStop() {
+        if (isStop() || isStopped()) {
+            throw new IllegalStateException("InsertOktaGroups was stopped. The published snapshot was retained.");
+        }
+    }
+
+    private void validate(Map<?, ?> hm) throws Exception {
         this.applicationName = (String) hm.get("Application Name");
         if (this.applicationName == null || this.applicationName.isEmpty()) {
             throw new Exception("Required parameter 'Application Name' is missing.");

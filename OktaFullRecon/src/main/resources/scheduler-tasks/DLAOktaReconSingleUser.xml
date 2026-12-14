@@ -10,8 +10,11 @@
       <retry>0</retry>
       <parameters>
          <string-param helpText="Application Name" encrypted="false" required="true">Application Name</string-param>
-         <string-param helpText="OIM DataSource Name" encrypted="false" required="true">OIM DataSource Name</string-param>
-         <string-param helpText="DLA UserId" encrypted="false" required="true">DLA UserId</string-param>
+         <string-param helpText="Account object type, defaults to User" encrypted="false" required="false">Object Type</string-param>
+         <string-param helpText="Logical child form name, needed only when the group entitlement mapping is ambiguous" encrypted="false" required="false">Group Child Form</string-param>
+         <string-param helpText="Logical reconciliation field for group memberships, needed only when the mapping is ambiguous" encrypted="false" required="false">Group Recon Field</string-param>
+         <string-param helpText="DLA user ID when the account schema includes userId, otherwise the Okta login" encrypted="false" required="true">DLA UserId</string-param>
+         <string-param helpText="Legacy setting retained for existing job definitions" encrypted="false" required="false">OIM DataSource Name</string-param>
       </parameters>
    </task>
       </scheduledTasks>

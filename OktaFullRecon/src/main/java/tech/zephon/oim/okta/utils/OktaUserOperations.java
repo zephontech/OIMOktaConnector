@@ -5,6 +5,7 @@
  */
 package tech.zephon.oim.okta.utils;
 
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -12,11 +13,15 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.thortech.util.logging.Logger;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import org.apache.http.Header;
 import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpGet;
+import org.apache.http.client.utils.URIBuilder;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.util.EntityUtils;
 
@@ -34,15 +39,10 @@ public class OktaUserOperations {
     private String GETUSER = "<HOST>/api/v1/users/<ID>";
     private String GETUSERBYEMAIL = "<HOST>/api/v1/users?search=profile.email%20eq%20%22<EMAIL>%22";
     private String GETUSERBYEDIPI = "<HOST>/api/v1/users?search=profile.edipiNum%20eq%20%22<EDIPI>%22";
-    private String GETUSERBYLOGIN = "<HOST>/api/v1/users?search=profile.userId%20eq%20%22<USERLOGIN>%22";
 
     private String GETUSERSGROUPS = "<HOST>/api/v1/groups/<ID>/users?limit=1000";
     private String GETALLGROUPS = "<HOST>/api/v1/groups?limit=200";
     
-    // 
-    private String GETGROUPSFORUSER = "<HOST>/api/v1/users/<ID>/groups?limit=200";
-
-
     private String UPDPROFILEEMAIL
             = "{\"profile\":{\"email\":\"<NEWEMAIL>\"}}";
 
@@ -91,58 +91,66 @@ public class OktaUserOperations {
         }
     }
     
-    //
-    public List<Map> getGroupsForUser(String userGuid) {
-        ClientHandler handler = new ClientHandler();
-        CloseableHttpClient client = handler.getHttpClient(this.authParams);
-        List<Map> allRecords = new ArrayList<>();
-        
-        String url = this.GETGROUPSFORUSER; 
-        url = url.replace("<HOST>", hostName);
-        url = url.replace("<ID>", userGuid);
-
-        while (url != null && !url.isEmpty()) {
-            HttpGet httpGet = new HttpGet(url);
-            String jsonResp = null;
-            try {
-                CloseableHttpResponse response = client.execute(httpGet);
-                if (response.getEntity() != null) {
-                    jsonResp = EntityUtils.toString(response.getEntity(), StandardCharsets.UTF_8);
-                }
-                
-                List<Map> pageRecords = OktaParser.parseOktaGroup(jsonResp);
-                
-                if (pageRecords != null && !pageRecords.isEmpty()) {
-                    allRecords.addAll(pageRecords);
-                }
-                
-                url = getNextPageUrl(response);
-                response.close();
-
-            } catch (Exception e) {
-                logger.error("Error during Okta user's groups pagination: " + e.getMessage(), e);
-                break; 
-            }
+    public List<String> getGroupIdsForUser(String userGuid) throws Exception {
+        if (!userGuid.matches("00u[a-zA-Z0-9]+")) {
+            throw new IllegalArgumentException("Invalid Okta user ID");
         }
-        
-        return allRecords;
+        URI uri = new URIBuilder(hostName).setPath("/api/v1/users/" + userGuid + "/groups")
+                .setParameter("limit", "200").build();
+        List<String> ids = new ArrayList<>();
+        for (JsonNode group : getAccountRecords(uri)) {
+            String id = group.path("id").asText();
+            if (id.trim().isEmpty()) {
+                throw new IllegalStateException("Okta group response contains a record without an ID");
+            }
+            ids.add(id);
+        }
+        return ids;
     }
 
-    public Map getUserByLogin(String login) {
-        ClientHandler handler = new ClientHandler();
-        CloseableHttpClient client = handler.getHttpClient(this.authParams);
-        String jsonMapString = "";
-        String url = this.GETUSERBYLOGIN;
-        url = url.replace("<HOST>", hostName);
-        url = url.replace("<USERLOGIN>", login);
-        String resp = handler.executeRequest(client, url, ClientHandler.HttpOperation.GET, jsonMapString, null);
-        logger.debug("---------------------------  Json  -----------------------------------");
-        List<Map> records = OktaParser.parseOktaUser(resp);
-        logger.debug("Records:" + records);
-        if (!records.isEmpty()) {
-            return records.get(0);
+    public String getUserGuidByDlaId(String userId) throws Exception {
+        URI uri = new URIBuilder(hostName).setPath("/api/v1/users")
+                .setParameter("search", "profile.userId eq " + JSON.writeValueAsString(userId)).build();
+        List<JsonNode> users = getAccountRecords(uri);
+        if (users.size() != 1 || !userId.equalsIgnoreCase(users.get(0).path("profile").path("userId").asText())
+                || users.get(0).path("id").asText().trim().isEmpty()) {
+            throw new IllegalStateException("Expected exactly one Okta user with the configured DLA user ID");
         }
-        return null;
+        return users.get(0).path("id").asText();
+    }
+
+    private List<JsonNode> getAccountRecords(URI firstPage) throws Exception {
+        List<JsonNode> records = new ArrayList<>();
+        Set<URI> visited = new HashSet<>();
+        URI page = firstPage;
+        while (page != null) {
+            if (!Objects.equals(firstPage.getScheme(), page.getScheme())
+                    || !Objects.equals(firstPage.getAuthority(), page.getAuthority()) || !visited.add(page)) {
+                throw new IllegalStateException("Invalid Okta pagination link");
+            }
+            boolean refresh = false;
+            while (true) {
+                try (CloseableHttpResponse response = getSharedHttpClient(refresh).execute(new HttpGet(page))) {
+                    int status = response.getStatusLine().getStatusCode();
+                    if (status == 401 && !refresh) {
+                        refresh = true;
+                        continue;
+                    }
+                    if (status != 200 || response.getEntity() == null) {
+                        throw new IllegalStateException("Okta account or group lookup returned HTTP " + status);
+                    }
+                    JsonNode result = JSON.readTree(EntityUtils.toString(response.getEntity(), StandardCharsets.UTF_8));
+                    if (result == null || !result.isArray()) {
+                        throw new IllegalStateException("Okta account or group lookup did not return an array");
+                    }
+                    result.forEach(records::add);
+                    String next = getNextPageUrl(response);
+                    page = next == null ? null : page.resolve(next);
+                    break;
+                }
+            }
+        }
+        return records;
     }
 
     public Map getUserByEdipi(String edipi) {
@@ -307,7 +315,7 @@ public class OktaUserOperations {
      * inserter, reusing the shared HttpClient/Bearer token and avoiding building large
      * intermediate List<Map> collections in memory.
      */
-    public int streamGroupMemberIds(String groupGuid, String prefixedGroupId, OIMSql.BatchGroupInserter batchInserter) throws Exception {
+    public int streamGroupMemberIds(String groupGuid, String prefixedGroupId, OktaGroupSnapshots.Draft batchInserter) throws Exception {
         CloseableHttpClient client = getSharedHttpClient(false);
         int insertedForGroup = 0;
 

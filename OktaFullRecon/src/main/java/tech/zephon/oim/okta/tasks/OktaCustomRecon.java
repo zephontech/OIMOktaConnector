@@ -1,9 +1,8 @@
 package tech.zephon.oim.okta.tasks;
 
-import java.io.Serializable;
-import java.util.ArrayList;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import javax.naming.Context;
@@ -11,8 +10,9 @@ import javax.naming.InitialContext;
 import javax.sql.DataSource;
 
 import tech.zephon.oim.okta.utils.OIMSql;
+import tech.zephon.oim.okta.utils.OktaGroupSnapshots;
+import oracle.iam.connectors.icfcommon.Lookup;
 import oracle.iam.connectors.icfcommon.concurrent.ThreadPoolConfig;
-import oracle.iam.connectors.icfcommon.recon.AbstractReconTask;
 import oracle.iam.connectors.icfcommon.recon.ReconEvent;
 import oracle.iam.connectors.icfcommon.service.ReconciliationService;
 import org.identityconnectors.common.StringUtil;
@@ -23,14 +23,18 @@ import org.identityconnectors.framework.common.objects.AttributeUtil;
 import org.identityconnectors.framework.common.objects.ConnectorObject;
 import org.identityconnectors.framework.common.objects.OperationOptions;
 import org.identityconnectors.framework.common.objects.ResultsHandler;
+import org.identityconnectors.framework.common.objects.filter.AndFilter;
+import org.identityconnectors.framework.common.objects.filter.Filter;
+import org.identityconnectors.framework.common.objects.filter.GreaterThanFilter;
 
-public class OktaCustomRecon extends AbstractReconTask {
+public class OktaCustomRecon extends OktaAccountReconTask {
 
     private static final Log log = Log.getLog(OktaCustomRecon.class);
     private static final int DEFAULT_CORE_THREADS = 4;
     private static final int DEFAULT_MAX_THREADS = 8;
     private static final int DEFAULT_QUEUE_SIZE = 100;
     private static final long DEFAULT_KEEP_ALIVE_MS = 60000L;
+    private static final String LAST_UPDATED = "lastUpdated";
 
     private DataSource oimDataSource;
     private Map<String, List<String>> preloadedGroupsByUser = Collections.emptyMap();
@@ -54,17 +58,39 @@ public class OktaCustomRecon extends AbstractReconTask {
 
     @Override
     protected void execute() {
+        long itResourceKey = Long.parseLong(getITResourceKey());
+        OktaGroupSnapshots snapshots = new OktaGroupSnapshots(oimDataSource);
+        try (OktaGroupSnapshots.LockedSnapshot snapshot = snapshots.lock(itResourceKey)) {
+            snapshot.publishedId();
+            Lookup reconFields = getReconFieldMapping();
+            GroupMapping groupMapping = resolveGroupMapping(getAccountSchema(getApplication()), reconFields);
+            log.info("Okta group reconciliation field: {0}", groupMapping);
 
-        try {
             // 0. Preload all user->groups mappings in one streaming query so doHandle() does 0 SQL queries per user
             if (this.oimDataSource != null) {
                 OIMSql sqlHelper = new OIMSql(this.oimDataSource);
-                this.preloadedGroupsByUser = sqlHelper.loadAllOktaGroupsByUser();
+                this.preloadedGroupsByUser = sqlHelper.loadAllOktaGroupsByUser(itResourceKey);
                 log.ok("Preloaded Okta groups for {0} distinct users.", this.preloadedGroupsByUser.size());
             }
 
             // 1. framework getting attributes based on the UI Schema
             OperationOptions ooptions = buildAttributesToGet();
+            String incrementalAttribute = getIncrementalAttributeName();
+            Filter searchFilter = getFilter();
+            Long lastUpdatedCutoff = null;
+            if (LAST_UPDATED.equalsIgnoreCase(incrementalAttribute)
+                    && StringUtil.isNotBlank(getParameter(TPAR_LATEST_TOKEN))) {
+                // OIG appends the watermark as the right-hand side of the configured filter.
+                // Compare that timestamp in the handler because Okta returns lastUpdated as text.
+                if (searchFilter instanceof AndFilter) {
+                    AndFilter combined = (AndFilter) searchFilter;
+                    lastUpdatedCutoff = readLastUpdatedCutoff(combined.getRight());
+                    searchFilter = combined.getLeft();
+                } else {
+                    lastUpdatedCutoff = readLastUpdatedCutoff(searchFilter);
+                    searchFilter = null;
+                }
+            }
 
             // 2. get connector
             ConnectorFacade facade = getConnectorFacade();
@@ -84,17 +110,18 @@ public class OktaCustomRecon extends AbstractReconTask {
                     timeoutHours);
 
             // 4. Create our custom interceptor (the inner class at the bottom)
-            TargetResultHandler resultHandler = new TargetResultHandler(batchReconService);
+            TargetResultHandler resultHandler = new TargetResultHandler(batchReconService, reconFields, groupMapping,
+                    incrementalAttribute, lastUpdatedCutoff);
 
             // 5. search
-            facade.search(getObjectClass(), getFilter(), resultHandler, ooptions);
+            facade.search(getObjectClass(), searchFilter, resultHandler, ooptions);
 
             // 6. tell OIM to process any remaining events
             batchReconService.finish();
             log.info("OktaCustomRecon processed {0} total user recon events.", resultHandler.getProcessedCount());
 
             // 7. update the incremental token (if configured) so the next run only pulls changes
-            if (!isStopped()) {
+            if (!isStopped() && resultHandler.getLatestToken() != null) {
                 updateTokenParameter(resultHandler.getLatestToken());
                 log.ok("Incremental token updated.");
             }
@@ -107,6 +134,30 @@ public class OktaCustomRecon extends AbstractReconTask {
         }
 
         log.ok("OktaCustomRecon execute() Ending");
+    }
+
+    static long readLastUpdatedCutoff(Filter tokenFilter) {
+        if (tokenFilter instanceof GreaterThanFilter) {
+            Attribute attribute = ((GreaterThanFilter) tokenFilter).getAttribute();
+            if (LAST_UPDATED.equalsIgnoreCase(attribute.getName())) {
+                return lastUpdatedMillis(AttributeUtil.getSingleValue(attribute));
+            }
+        }
+        throw new IllegalStateException("OIG did not build the expected lastUpdated token filter");
+    }
+
+    static long lastUpdatedMillis(Object value) {
+        if (value instanceof Long) {
+            return (Long) value;
+        }
+        if (value instanceof String) {
+            try {
+                return OffsetDateTime.parse((String) value).toInstant().toEpochMilli();
+            } catch (DateTimeParseException e) {
+                throw new IllegalStateException("Okta lastUpdated is not a valid ISO-8601 timestamp", e);
+            }
+        }
+        throw new IllegalStateException("Okta lastUpdated is missing or has an unsupported value type");
     }
 
     /**
@@ -138,9 +189,18 @@ public class OktaCustomRecon extends AbstractReconTask {
         private Object latestToken;
         private long processedCount = 0L;
         private final ReconciliationService.BatchReconciliationService batchReconService;
+        private final Lookup reconFields;
+        private final GroupMapping groupMapping;
+        private final String incrementalAttribute;
+        private final Long lastUpdatedCutoff;
 
-        public TargetResultHandler(ReconciliationService.BatchReconciliationService batchReconService) {
+        TargetResultHandler(ReconciliationService.BatchReconciliationService batchReconService,
+                Lookup reconFields, GroupMapping groupMapping, String incrementalAttribute, Long lastUpdatedCutoff) {
             this.batchReconService = batchReconService;
+            this.reconFields = reconFields;
+            this.groupMapping = groupMapping;
+            this.incrementalAttribute = incrementalAttribute;
+            this.lastUpdatedCutoff = lastUpdatedCutoff;
         }
 
         @Override
@@ -156,53 +216,29 @@ public class OktaCustomRecon extends AbstractReconTask {
 
         @SuppressWarnings({"unchecked", "rawtypes"})
         private void doHandle(ConnectorObject cobject) {
+            Object tokenValue = null;
+            if (StringUtil.isNotBlank(incrementalAttribute)) {
+                Attribute attribute = cobject.getAttributeByName(incrementalAttribute);
+                tokenValue = attribute == null ? null : AttributeUtil.getSingleValue(attribute);
+                if (LAST_UPDATED.equalsIgnoreCase(incrementalAttribute)) {
+                    long lastUpdated = lastUpdatedMillis(tokenValue);
+                    if (lastUpdatedCutoff != null && lastUpdated <= lastUpdatedCutoff) {
+                        return;
+                    }
+                    tokenValue = lastUpdated;
+                }
+            }
+
             String oktaUid = cobject.getUid().getUidValue();
             log.ok("Handling Okta user with UID [{0}]", oktaUid);
 
-            // 1. base OIM Recon Event from the Generic REST data
-            ReconEvent reconEvent = new ReconEvent(cobject, OktaCustomRecon.this.getReconFieldMapping(),
-                    OktaCustomRecon.this.getResourceConfig().getITResource(),
-                    OktaCustomRecon.this.getReconciliationService().getDefaultDateFormat());
-
-            // 2. Look up user's groups from preloaded in-memory map (O(1), 0 SQL queries per user)
-            try {
-                List<String> userGroups = OktaCustomRecon.this.preloadedGroupsByUser.get(oktaUid);
-                List<Map<String, Object>> childTableData;
-                if (userGroups != null && !userGroups.isEmpty()) {
-                    childTableData = new ArrayList<>(userGroups.size());
-                    for (String groupId : userGroups) {
-                        Map<String, Object> childRow = new HashMap<>(2);
-                        // "Group Name" must match the Target Attribute name in your Schema tab
-                        childRow.put("Group Name", groupId);
-                        childTableData.add(childRow);
-                    }
-                    log.ok("Injected {0} groups into recon event for user {1}", userGroups.size(), oktaUid);
-                } else {
-                    childTableData = new ArrayList<>(0);
-                    log.ok("No groups found in staging table for user {0}", oktaUid);
-                }
-                // Always populate "Groups" (even when empty) so OIM removes stale child rows when a user has 0 groups
-                reconEvent.getMultiFields().put("Groups", childTableData);
-            } catch (Exception e) {
-                log.error(e, "Error attaching preloaded groups for user " + oktaUid);
-                throw new IllegalStateException("Failed to attach group data for Okta user " + oktaUid + ".", e);
-            }
-
-            // 3. Send the modified event to OIM
+            List<String> userGroups = preloadedGroupsByUser.getOrDefault(oktaUid, Collections.emptyList());
+            ReconEvent reconEvent = buildEvent(cobject, reconFields, groupMapping, userGroups);
             this.batchReconService.addEvent(reconEvent);
 
-            // 4. Track incremental recon token if Incremental Recon Attribute is configured
-            String incAttrName = OktaCustomRecon.this.getIncrementalAttributeName();
-            if (StringUtil.isNotBlank(incAttrName)) {
-                Attribute incAttr = cobject.getAttributeByName(incAttrName);
-                if (incAttr != null) {
-                    Object val = AttributeUtil.getSingleValue(incAttr);
-                    if (val instanceof Comparable) {
-                        if (this.latestToken == null || ((Comparable) val).compareTo(this.latestToken) > 0) {
-                            this.latestToken = val;
-                        }
-                    }
-                }
+            if (tokenValue instanceof Comparable
+                    && (this.latestToken == null || ((Comparable) tokenValue).compareTo(this.latestToken) > 0)) {
+                this.latestToken = tokenValue;
             }
 
             this.processedCount++;

@@ -6,21 +6,16 @@ package tech.zephon.oim.okta.tasks;
 import com.thortech.util.logging.Logger;
 import java.util.Date;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import tech.zephon.oim.okta.utils.ClientHandler;
 import tech.zephon.oim.okta.utils.OktaUserOperations;
-import oracle.iam.application.api.ApplicationManager;
-import oracle.iam.application.vo.Application;
-import oracle.iam.application.vo.Attribute;
-import oracle.iam.application.vo.BasicAttribute;
 import oracle.iam.platform.Platform;
-import oracle.iam.scheduler.vo.TaskSupport;
+import oracle.iam.provisioning.api.ApplicationInstanceService;
 /**
  *
  * @author
  */
-public class DeleteSingleUser extends TaskSupport {
+public class DeleteSingleUser extends OktaRestTask {
     
     private String applicationName = "Okta";
     private String userGuid;
@@ -30,15 +25,12 @@ public class DeleteSingleUser extends TaskSupport {
     private Logger logger = Logger.getLogger(DeleteSingleUser.class.getName());
 
     @Override
-    public void execute(HashMap hm) throws Exception {
-        List<Attribute> advattrs = null;
-        List<BasicAttribute> battrs = null;
-
+    protected void execute() {
         logger.info("---------- Okta Delete Single User Starting: " + new Date());
 
         // validate parameters from task def
         try {
-            this.validate(hm);
+            this.validate(getAttributeMap());
         } catch (Exception e) {
             logger.error("Invalid parameters:" + e.getMessage());
             throw new RuntimeException(e);
@@ -46,18 +38,14 @@ public class DeleteSingleUser extends TaskSupport {
 
         // get Auth Credentials
         try {
-            ApplicationManager ams = Platform.getService(ApplicationManager.class);
-            Application app = ams.getApplication(this.applicationName);
-            
-            advattrs = app.getAdvanceConfig();
-            battrs = app.getBasicConfig();
-            this.authParams = ClientHandler.createAuthParams(advattrs, battrs);
+            long itResourceKey = Platform.getService(ApplicationInstanceService.class)
+                    .findApplicationInstanceByName(this.applicationName).getItResourceKey();
+            this.authParams = ClientHandler.createAuthParams(getITResource(itResourceKey));
         } catch (Exception e) {
             logger.error("ERROR:" + e.getMessage(), e);
             throw new RuntimeException(e);
         }
 
-        logger.debug("OKTA AuthParams:" + this.authParams);
         if (this.authParams == null || this.authParams.isEmpty()) {
             logger.error("ERROR Getting Authentication Parms:");
             throw new RuntimeException("ERROR Getting Authentication Parms");
@@ -101,7 +89,7 @@ public class DeleteSingleUser extends TaskSupport {
         logger.info("------------------------ Okta Delete Single User Ending: " + new Date());
     }
 
-    private void validate(HashMap hm) throws Exception {
+    private void validate(Map<?, ?> hm) throws Exception {
         // validate Okta User GUID
         this.userGuid = (String) hm.get("Okta User GUID");
         if (this.userGuid == null || this.userGuid.isEmpty()) {

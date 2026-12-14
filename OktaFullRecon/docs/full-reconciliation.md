@@ -1,16 +1,18 @@
 # Okta full reconciliation job
 
-This guide describes the two scheduled tasks that make up the Okta full user
-reconciliation with group membership enrichment:
+The Okta scheduler plugin supports full account reconciliation and a separate
+job for users whose group memberships changed:
 
 1. `InsertOktaGroups` reads Okta groups and their user memberships into an OIG
-   database staging table.
+   database snapshot and queues affected users.
 2. `OktaCustomRecon` runs the Okta account search, creates OIG reconciliation
-   events, and adds each user's staged groups to the `Groups` child table in
+   events, and adds each user's staged groups to the configured child form in
    the event.
+3. `OktaGroupChangeRecon` consumes the pending users and submits a recon event
+   with the current group list for each affected account.
 
-Run the tasks in that order. The staging table is a snapshot used by the next
-task; the user search does not call the Groups API for every account.
+Run the loader before the selected recon job. The full account search reads the
+published membership snapshot once for its application.
 
 ## Why group memberships are staged in the database
 
@@ -21,8 +23,8 @@ network calls, adds Okta API traffic and rate-limit exposure, and can turn a
 full run into a very long job.
 
 Instead, `InsertOktaGroups` makes a separate paged pass through Okta's groups
-and group-member endpoints and writes the memberships to the staging table in
-JDBC batches. `OktaCustomRecon` then reads the table once and uses an in-memory
+and group-member endpoints and writes the memberships to a draft snapshot in
+JDBC batches. `OktaCustomRecon` reads the published table once and uses an in-memory
 user-to-groups map while the connector streams the user search. Group
 enrichment becomes local lookups during recon rather than a REST call per
 account. This approach still makes API calls to enumerate groups and their
@@ -36,7 +38,9 @@ matching OIG application instance. It reads the application's OAuth settings,
 signs a client assertion with the configured PKCS12 private key, and obtains an
 Okta API token. The API scopes must allow reading users and groups. The
 configured application must also have the correct Okta org URL, client ID, key
-ID, keystore path, alias, and password.
+ID, keystore path, alias, and password. The task loads the application's IT
+resource through the same server-side OIG configuration service used by the
+connector framework.
 
 The task pages through `/api/v1/groups`, then pages through the users in each
 group. It inserts one row for each membership:
@@ -52,30 +56,39 @@ does not accept it as a separate task parameter.
 
 `OktaCustomRecon` loads the staging rows once into a map keyed by `USER_GUID`,
 then searches the configured Okta object using the connector's object class and
-filter. For each result, it creates an OIG `ReconEvent` and adds a `Groups`
-multi-valued child table. Each child row has the target attribute `Group Name`,
-whose value is the prefixed `GROUP_GUID`. It adds an empty `Groups` list when a
-user has no staged memberships, allowing OIG to remove stale child rows.
+filter. Each OIG `ReconEvent` uses the application's account field map and
+adds staged group memberships to the reconciled entitlement lookup field on
+the application's child form. The production Generic REST application maps
+`Groups` → `Group Name`. The lab Okta ICF application maps `Groups` → `Group`.
+Both receive the prefixed `GROUP_GUID` used by the OIG entitlement lookup.
+An empty child list lets OIG remove stale memberships when a user has none.
 
-The application's OIG schema therefore needs a child table named `Groups`
-with a child attribute named `Group Name` whose value/mapping accepts the
-prefixed group identifier. These names are case-sensitive in the task code.
-The group entitlement lookup/recon must use the same prefixed identifier.
+The account reconciliation jobs resolve the child form and field from the OIG
+application schema and reconciliation map before submitting events. If more
+than one entitlement lookup qualifies, set `Group Child Form` and/or `Group
+Recon Field` to the applicable logical names. Custom account fields follow the
+reconciliation map, including the configured source attribute's spelling.
 
 ## Database requirements
 
-The only custom table used by this two-task pipeline is
-`OIM_OIM.OKTA_USER_GROUPS`. Create it once in the `OIM_OIM` schema (or adjust
-the qualified table name in `OIMSql.java` if your installation uses a
-different owner):
+`OKTA_USER_GROUPS` contains the current published memberships. On a fresh
+installation, create it in the schema used by `jdbc/ApplicationDBDS`. In this
+lab, that schema is `DEV_OIM`:
 
 ```sql
-CREATE TABLE OIM_OIM.OKTA_USER_GROUPS (
+CREATE TABLE DEV_OIM.OKTA_USER_GROUPS (
     USER_GUID  VARCHAR2(255 CHAR) NOT NULL,
     GROUP_GUID VARCHAR2(255 CHAR) NOT NULL,
     CONSTRAINT PK_OKTA_USER_GROUPS PRIMARY KEY (USER_GUID, GROUP_GUID)
 );
 ```
+
+Run [`group-membership-recon.sql`](group-membership-recon.sql) once in the same
+schema. It creates `OKTA_GROUP_SNAPSHOT` for the current snapshot ID per IT
+resource, `OKTA_GROUP_SNAPSHOT_ROW` for draft rows, and
+`OKTA_GROUP_RECON_PENDING` for pending user IDs. Existing published rows are
+preserved and used as the baseline for the first comparison. A fresh install
+with an empty baseline queues all users present in the first snapshot.
 
 The primary key prevents duplicate memberships and provides an index beginning
 with `USER_GUID`, which supports the per-user lookup method. The full custom
@@ -88,56 +101,64 @@ After a group load, a DBA can check the staged row and key counts with:
 SELECT COUNT(*) AS MEMBERSHIP_ROWS,
        COUNT(DISTINCT USER_GUID) AS USERS,
        COUNT(DISTINCT GROUP_GUID) AS GROUPS
-FROM OIM_OIM.OKTA_USER_GROUPS;
+FROM DEV_OIM.OKTA_USER_GROUPS;
 ```
 
 The tasks obtain a connection from the OIG JNDI datasource
-`jdbc/ApplicationDBDS`. The table owner and datasource account must be
-configured so this connection can select, insert, and truncate this table. If
-the datasource connects as `OIM_OIM`, the owner has these rights. If it
-connects as another schema, grant `SELECT` and `INSERT` on the table to that
-schema. Oracle does not provide an ordinary table-level `TRUNCATE` grant: the
-current group loader must run as the table owner or have a suitable system
-privilege. Avoid granting broad privileges such as `DROP ANY TABLE` solely for
-this task; alternatively, change the implementation to use an approved delete
-or stored procedure strategy.
+`jdbc/ApplicationDBDS`. The tables and sequence must be accessible in that
+connection's current schema. In the lab the datasource connects as `DEV_OIM`.
 
 No custom DDL is required for OIG's `USR`, `OIU`, `ORC`, `OST`, `SCH`, or `OSI`
 tables. Those belong to the OIG installation. The separately packaged
-deprovisioning utility also queries the generated `UD_OKTA` process form table;
-that table and its columns are created and maintained by OIG from the Okta
-application form. Do not create or alter OIG repository tables manually for
-this full-reconciliation pipeline.
+deprovisioning utility resolves the active account form and its `__UID__`
+column from the selected OIG application and verifies they are accessible
+before processing deprovisioned users. OIG creates and maintains those forms.
 
 ## Deployment and configuration
 
-1. Build the Java 8 plugin ZIP as described in the project README and register
+1. Apply the database schema changes above. Build the Java 8 plugin ZIP as described in the project README and register
    `target/DLAOktaScheduledTasks.zip` in OIG.
-2. Import/register the `MasterJobScheduledTask`, `InsertOktaGroups`, and
-   `OktaCustomRecon` task definitions from
+2. Import/register the `MasterJobScheduledTask`, `InsertOktaGroups`,
+   `OktaCustomRecon`, and `OktaGroupChangeRecon` task definitions from
    `src/main/resources/scheduler-tasks/` using the OIG-supported task
    definition import process.
 3. Confirm the plugin and task definitions refer to the current
    `tech.zephon.oim.okta.tasks` classes.
 4. Confirm `jdbc/ApplicationDBDS` is available from the OIG managed servers and
-   can access `OIM_OIM.OKTA_USER_GROUPS`.
+   can access the database objects above.
 5. Confirm the Okta application instance has the OAuth client settings and a
    readable PKCS12 keystore at the configured path on every managed server
    that may execute the task.
-6. Confirm the OIG application schema includes the `Groups` child table and
-   the `Group Name` child attribute, and that the Okta account object has the
-   group entitlement mapping needed for reconciliation.
+6. Confirm the OIG account schema includes a reconciled group entitlement
+   lookup on its child form and that the reconciliation map includes the field.
 
 `InsertOktaGroups` requires the task parameter `Application Name`, which must
 exactly match the OIG application instance name. Its optional `Allow Empty
 Groups` parameter defaults to `false`; set it to `true` only when replacing the
 staging table with an intentionally empty group set is expected.
+`Okta Group Change Recon` requires the same `Application Name` and account
+`Object Type` as full recon, for example `OktaUsers` and `User` in the lab.
+The job creates account reconciliation events with a group child list, so use
+the account object's reconciliation map. If OIG reports `lookupName` is blank,
+check the job's `Object Type` against the working account job. A failure during
+mapping leaves the queued users available for a rerun of `Okta Group Change Recon`.
+
+`InsertOktaGroups` reads every group's current membership and compares the new
+snapshot with the published rows. `Okta Group Change Recon` uses the pending
+queue as its input. The group workflow has no `lastMembershipUpdated` cutoff;
+`PUBLISHED_AT` records when the snapshot was published.
 `OktaCustomRecon` uses the
 standard recon parameters: `Application Name`, `Object Type`, `Scheduled Task Name`,
 optional `Filter`, optional `Incremental Recon Attribute`, and `Latest Token`.
 For a full run, configure the Okta account object and run without a restrictive
 filter. A filter or incremental condition makes the run partial and is not a
 replacement for the scheduled full reconciliation.
+
+For an incremental account run, set `Incremental Recon Attribute` to
+`lastUpdated` and leave `Latest Token` empty for the first run. The task parses
+Okta's timestamp and compares it to the saved token before submitting each
+account event. Use the full run to reconcile group membership changes across
+all accounts.
 
 ## Run order and scheduling
 
@@ -153,6 +174,15 @@ from that job. After all child jobs succeed, it clears `Last Failed Job Name`.
 1. `InsertOktaGroups` replaces the group-membership snapshot.
 2. `OktaCustomRecon` runs for the Okta account object with the full population
    in scope.
+
+Schedule the Group Incremental job (`Okta Group Change Recon`) independently,
+typically the day after `InsertOktaGroups` and `OktaCustomRecon` run. OIG can
+finish the scheduler job before applying the submitted reconciliation events.
+The group job reads the latest published snapshot when it starts. For an
+isolated membership retest, let OIG apply the baseline account events before
+making fresh group changes. Refresh the snapshot and check the group job's
+submitted and already-matched counts, then verify the final OIG group rows.
+An unchanged refresh should queue zero users.
 
 The master task requires `Lookup Definition Name`, `Schedule Job Name`, and
 `Sleep Time`; `Last Failed Job Name` is used to resume after a recorded
@@ -171,30 +201,36 @@ task. When an empty group set is intentional, set `Allow Empty Groups` to
 result and logs and confirm the inserted membership count is plausible for the
 environment.
 
-Do not overlap two group-loader runs. Schedule the complete workflow at least
-weekly for full coverage. Filtered or incremental account recon can run
-separately for operational use, but it does not refresh all memberships or
-guarantee a full account sweep.
+The loader, full account task, and group change task share a database lock per
+IT resource. Schedule them in order so jobs for the same resource do not
+compete for that lock. Keep the periodic full account workflow for full coverage.
+
+`ReconSingleUser` uses the same account and group mappings and retrieves the
+selected user's current memberships directly from Okta. Set `Application Name`
+and `DLA UserId`. On an account schema containing `userId`, this input selects
+the Okta `profile.userId`; on other schemas it selects the Okta login. `Object
+Type` defaults to `User`. Import the updated `DLAOktaReconSingleUser.xml` task
+definition to expose the optional object type and group mapping parameters.
 
 ## Transaction behavior and recovery
 
-The group loader first retrieves and validates the complete Okta groups list,
-then truncates `OKTA_USER_GROUPS` and reads each group's members. Oracle
-`TRUNCATE` commits independently. The job inserts JDBC batches of 5,000 rows
-and commits every 50,000 rows. Consequently, a member API, database, or server
-failure after the truncate can leave the table empty or partially populated;
-the insert batches already committed are not rolled back as one unit. The
-loader now throws on API/status/response parsing errors and on a stop request,
-so the master can stop the chain and resume from the failed loader. Rerunning
-the loader starts by replacing the partial snapshot.
+The loader writes draft rows in JDBC batches of 5,000 and commits every 50,000.
+After the entire load succeeds, one transaction queues distinct users on either
+side of the membership difference, updates the published rows, and records the
+new snapshot ID. A failed or stopped load leaves the previous snapshot and
+pending work intact. The next load discards the abandoned draft for that IT
+resource. An empty group response fails by default. With `Allow Empty Groups`
+enabled, publishing an empty snapshot queues users who lost all memberships.
 
-If the loader reports a scheduler failure, the master chain should stop before
-`OktaCustomRecon`; investigate the loader failure and rerun the workflow from
-the recorded failed job. With the default `Allow Empty Groups=false`, an empty
-groups response fails before the truncate, preserving the previous snapshot.
-If an empty set is intentionally allowed, the loader truncates the table and
-returns successfully; the following recon submits empty Groups child lists for
-every account and can remove group rows in OIG.
+Repeated changes to a pending user are coalesced. The group change job reads
+that user's complete list from the current published snapshot, including an
+empty list when appropriate, and acknowledges the user after OIG submits the
+event or reports that the account and child data already match. A submitted
+event can still be awaiting OIG processing. API or submission errors leave that
+user pending. A failure between submission and acknowledgement can replay an
+event on retry. If the connector
+confirms the account is absent, the job removes its pending group work and
+leaves account removal to the deprovisioned-account workflow.
 
 `OktaCustomRecon` now propagates datasource initialization, staging preload,
 search, and per-event processing errors instead of logging and returning as if

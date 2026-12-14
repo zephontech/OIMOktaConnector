@@ -22,11 +22,11 @@ import javax.sql.DataSource;
  */
 public class OIMSql {
 
-    public static final String INSERTOKTAGROUP = "INSERT INTO OIM_OIM.OKTA_USER_GROUPS (USER_GUID, GROUP_GUID) VALUES (?, ?)";
-    public static final String TRUNCATEOKTAGROUPS = "TRUNCATE TABLE OIM_OIM.OKTA_USER_GROUPS";
+    public static final String INSERTOKTAGROUP = "INSERT INTO OKTA_USER_GROUPS (USER_GUID, GROUP_GUID) VALUES (?, ?)";
+    public static final String TRUNCATEOKTAGROUPS = "TRUNCATE TABLE OKTA_USER_GROUPS";
     // new 2616
-    public static final String GETOKTAGROUPSFORUSER = "SELECT GROUP_GUID FROM OIM_OIM.OKTA_USER_GROUPS WHERE USER_GUID = ?";
-    public static final String GETALLOKTAGROUPS = "SELECT USER_GUID, GROUP_GUID FROM OIM_OIM.OKTA_USER_GROUPS";
+    public static final String GETOKTAGROUPSFORUSER = "SELECT GROUP_GUID FROM OKTA_USER_GROUPS WHERE USER_GUID = ?";
+    public static final String GETALLOKTAGROUPS = "SELECT USER_GUID, GROUP_GUID FROM OKTA_USER_GROUPS WHERE GROUP_GUID LIKE ?";
 
     public static String GETPROVISIONINGACCOUNTS
             = "select "
@@ -69,18 +69,18 @@ public class OIMSql {
             + "and ud_okta.ud_okta_object_id is not null "
             + "and oiu.ost_key in (select ost_key from ost where obj_key=? and ost_status in ('Provisioned','Enabled','Disabled')) ";
 
-    public static String GETACTIVEACCOUNTSFORUSER
+    private static final String GETACTIVEACCOUNTSFORUSER
             = "select "
             + "usr.usr_key,oiu.orc_key,ost.ost_status "
-            + "from oiu,ost,usr,ud_okta,obj "
+            + "from oiu,ost,usr,%s acct,obj "
             + "where oiu.usr_key = usr.usr_key  "
-            + "and oiu.orc_key = ud_okta.orc_key  "
+            + "and oiu.orc_key = acct.orc_key  "
             + "and oiu.ost_key = ost.ost_key "
             + "and ost.obj_key = obj.obj_key "
             + "and usr.usr_status = 'Active'  "
             + "and usr.usr_key = ? "
             + "and obj.obj_key=? "
-            + "and ud_okta.UD_OKTA_OBJECT_ID = ?";
+            + "and acct.%s = ?";
 
     public static String GETALLACCOUNTS
             = "select "
@@ -138,10 +138,10 @@ public class OIMSql {
     }
 
     /**
-     * Preloads all rows from OIM_OIM.OKTA_USER_GROUPS in a single streaming query
+     * Preloads all rows from OKTA_USER_GROUPS in a single streaming query
      * (fetchSize=10000) and deduplicates GROUP_GUID strings in memory.
      */
-    public Map<String, List<String>> loadAllOktaGroupsByUser() throws Exception {
+    public Map<String, List<String>> loadAllOktaGroupsByUser(long itResourceKey) throws Exception {
         Connection oimConnection = null;
         PreparedStatement prepStatement = null;
         ResultSet rs = null;
@@ -153,6 +153,7 @@ public class OIMSql {
         try {
             oimConnection = this.oimDataSource.getConnection();
             prepStatement = oimConnection.prepareStatement(OIMSql.GETALLOKTAGROUPS);
+            prepStatement.setString(1, itResourceKey + "~%");
             prepStatement.setFetchSize(10000);
             rs = prepStatement.executeQuery();
 
@@ -420,7 +421,24 @@ public class OIMSql {
         return orcKeys;
     }
 
-    public List<Map> getActiveAccountsForUser(Long usrKey, Long objKey, String oktaGuid) throws Exception {
+    public void validateAccountForm(String table, String guidColumn) throws Exception {
+        String sql = "select orc_key, " + sqlIdentifier(guidColumn) + " from " + sqlIdentifier(table) + " where 1 = 0";
+        try (Connection connection = oimDataSource.getConnection();
+                PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.executeQuery().close();
+        }
+    }
+
+    private static String sqlIdentifier(String identifier) {
+        if (identifier == null || !identifier.matches("[A-Za-z][A-Za-z0-9_]{0,127}")) {
+            throw new IllegalArgumentException("Invalid generated OIG form table or column identifier");
+        }
+        return identifier;
+    }
+
+    public List<Map> getActiveAccountsForUser(Long usrKey, Long objKey, String oktaGuid,
+            String table, String guidColumn) throws Exception {
+        String sql = String.format(GETACTIVEACCOUNTSFORUSER, sqlIdentifier(table), sqlIdentifier(guidColumn));
         Connection oimConnection = null;
         PreparedStatement prepStatement = null;
         ResultSet rs = null;
@@ -428,7 +446,7 @@ public class OIMSql {
 
         try {
             oimConnection = this.oimDataSource.getConnection();
-            prepStatement = oimConnection.prepareStatement(OIMSql.GETACTIVEACCOUNTSFORUSER);
+            prepStatement = oimConnection.prepareStatement(sql);
             prepStatement.setLong(1, usrKey);
             prepStatement.setLong(2, objKey);
             prepStatement.setString(3, oktaGuid);

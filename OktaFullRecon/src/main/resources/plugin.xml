@@ -7,5 +7,6 @@
 		<plugin pluginclass="tech.zephon.oim.okta.tasks.DeleteSingleUser" version="0.1" name="DeleteSingleUser"/>
                 <plugin pluginclass="tech.zephon.oim.okta.tasks.InsertOktaGroups" version="0.1" name="InsertOktaGroups"/>
                 <plugin pluginclass="tech.zephon.oim.okta.tasks.OktaCustomRecon" version="0.1" name="OktaCustomRecon"/>
+                <plugin pluginclass="tech.zephon.oim.okta.tasks.OktaGroupChangeRecon" version="0.1" name="OktaGroupChangeRecon"/>
 	</plugins>
 </oimplugins>

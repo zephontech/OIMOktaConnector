@@ -1,22 +1,28 @@
 package tech.zephon.oim.okta.utils;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.InputStream;
+import java.io.IOException;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.security.Key;
 import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.Signature;
+import java.security.UnrecoverableKeyException;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import javax.net.ssl.SSLException;
 import org.apache.http.NameValuePair;
 import org.apache.http.client.entity.UrlEncodedFormEntity;
 import org.apache.http.client.methods.CloseableHttpResponse;
@@ -40,7 +46,10 @@ public final class OktaOAuthAuthentication {
         char[] password = secret(authParams.get("keyStorePassword"));
         try {
             if (password.length == 0) {
-                throw new IllegalArgumentException("keyStorePassword is required.");
+                throw new IllegalStateException("The OIM IT resource is missing keyStorePassword.");
+            }
+            if (isMasked(password)) {
+                throw new IllegalStateException("OIM returned a masked keyStorePassword for the selected IT resource.");
             }
             String orgUrl = required(authParams, "orgUrl");
             String clientId = required(authParams, "clientId");
@@ -73,7 +82,15 @@ public final class OktaOAuthAuthentication {
                 if (status < 200 || status >= 300) {
                     throw new IllegalStateException("Okta OAuth token request failed with HTTP " + status + ".");
                 }
-                JsonNode result = JSON.readTree(body);
+                JsonNode result;
+                try {
+                    result = JSON.readTree(body);
+                } catch (JsonProcessingException e) {
+                    throw new IllegalStateException("Okta returned an invalid OAuth token response.");
+                }
+                if (result == null || !result.isObject()) {
+                    throw new IllegalStateException("Okta returned an invalid OAuth token response.");
+                }
                 JsonNode token = result.path("access_token");
                 JsonNode expiresIn = result.path("expires_in");
                 if (!token.isTextual() || token.textValue().isEmpty()
@@ -84,12 +101,14 @@ public final class OktaOAuthAuthentication {
                 headers.put("Authorization", "Bearer " + token.textValue());
                 headers.put("accessTokenValidity", String.valueOf(expiresIn.intValue()));
                 return headers;
+            } catch (SSLException e) {
+                throw new IllegalStateException("TLS failed while requesting an Okta OAuth token from " + org.getHost() + ".", e);
+            } catch (UnknownHostException e) {
+                throw new IllegalStateException("DNS lookup failed while requesting an Okta OAuth token from " + org.getHost() + ".", e);
+            } catch (IOException e) {
+                throw new IllegalStateException("I/O error while requesting an Okta OAuth token from " + org.getHost()
+                        + " (" + e.getClass().getSimpleName() + ").", e);
             }
-        } catch (Exception e) {
-            if (e instanceof IllegalStateException) {
-                throw (IllegalStateException) e;
-            }
-            throw new IllegalStateException("Could not obtain an Okta OAuth access token.", e);
         } finally {
             java.util.Arrays.fill(password, '\0');
         }
@@ -109,29 +128,64 @@ public final class OktaOAuthAuthentication {
             String input = encoder.encodeToString(JSON.writeValueAsBytes(header)) + "."
                     + encoder.encodeToString(JSON.writeValueAsBytes(claims));
 
-            KeyStore keyStore = KeyStore.getInstance("PKCS12");
-            try (InputStream inputStream = Files.newInputStream(Paths.get(keyStorePath))) {
-                keyStore.load(inputStream, password);
-            }
-            Key key = keyStore.getKey(keyAlias, password);
-            if (!(key instanceof PrivateKey)) {
-                throw new IllegalArgumentException("keyAlias does not identify a private key.");
-            }
             Signature signature = Signature.getInstance("SHA256withRSA");
-            signature.initSign((PrivateKey) key);
+            signature.initSign(loadSigningKey(keyStorePath, keyAlias, password));
             signature.update(input.getBytes(StandardCharsets.US_ASCII));
             return input + "." + encoder.encodeToString(signature.sign());
+        } catch (IllegalStateException e) {
+            throw e;
         } catch (Exception e) {
             throw new IllegalStateException("Could not sign the Okta OAuth client assertion.", e);
         }
     }
 
+    private static PrivateKey loadSigningKey(String keyStorePath, String keyAlias, char[] password) throws Exception {
+        Path path = Paths.get(keyStorePath);
+        if (!path.isAbsolute()) {
+            throw new IllegalStateException("keyStorePath must be absolute on the OIM managed server.");
+        }
+        KeyStore keyStore = KeyStore.getInstance("PKCS12");
+        try (InputStream inputStream = Files.newInputStream(path)) {
+            try {
+                keyStore.load(inputStream, password);
+            } catch (IOException e) {
+                throw new IllegalStateException("Could not load the Okta PKCS12 keystore. Check its password and format.", e);
+            }
+        } catch (IOException e) {
+            throw new IllegalStateException("Cannot read the configured Okta keystore on the OIM managed server: " + path, e);
+        }
+        Key key;
+        try {
+            key = keyStore.getKey(keyAlias, password);
+        } catch (UnrecoverableKeyException e) {
+            throw new IllegalStateException("Could not unlock the Okta signing key with the configured keystore password.", e);
+        }
+        if (!(key instanceof PrivateKey) || !"RSA".equalsIgnoreCase(key.getAlgorithm())) {
+            throw new IllegalStateException("The configured keyAlias must identify an RSA private key in the Okta keystore.");
+        }
+        return (PrivateKey) key;
+    }
+
+    private static boolean isMasked(char[] password) {
+        for (char value : password) {
+            if (value != '*' && value != '\u2022') {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static URI validateOrgUrl(String value) {
-        URI uri = URI.create(value);
+        URI uri;
+        try {
+            uri = URI.create(value);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException("orgUrl must be a valid HTTPS origin.");
+        }
         if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null
                 || uri.getUserInfo() != null || uri.getRawQuery() != null || uri.getRawFragment() != null
                 || !(uri.getRawPath().isEmpty() || "/".equals(uri.getRawPath()))) {
-            throw new IllegalArgumentException("orgUrl must be an HTTPS origin.");
+            throw new IllegalStateException("orgUrl must be a valid HTTPS origin.");
         }
         return uri;
     }
@@ -139,7 +193,7 @@ public final class OktaOAuthAuthentication {
     private static String required(Map<String, Object> params, String name) {
         String value = value(params.get(name));
         if (value.isEmpty()) {
-            throw new IllegalArgumentException(name + " is required.");
+            throw new IllegalStateException("The OIM IT resource is missing " + name + ".");
         }
         return value;
     }

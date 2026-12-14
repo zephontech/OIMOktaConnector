@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xl-ddm-data version="12.2.1.4.0" user="XELSYSADM" database="" exported-date="1796994000000" description="oktagroupchangerecon">
+  <scheduledTask repo-type="MDS" name="Okta Group Change Recon" mds-path="/custom" mds-file="OktaGroupChangeRecon.xml">
+    <completeXml>
+      <scheduledTasks xmlns="http://xmlns.oracle.com/oim/scheduler">
+        <task>
+          <name>Okta Group Change Recon</name>
+          <class>tech.zephon.oim.okta.tasks.OktaGroupChangeRecon</class>
+          <description>Reconciles accounts with pending Okta group membership changes.</description>
+          <retry>0</retry>
+          <parameters>
+            <string-param helpText="Application Name" encrypted="false" required="true">Application Name</string-param>
+            <string-param helpText="Account Object Type from the working Okta Custom Search Recon job, usually User" encrypted="false" required="true">Object Type</string-param>
+            <string-param helpText="Logical child form name, needed only when the group entitlement mapping is ambiguous" encrypted="false" required="false">Group Child Form</string-param>
+            <string-param helpText="Logical reconciliation field for group memberships, needed only when the mapping is ambiguous" encrypted="false" required="false">Group Recon Field</string-param>
+          </parameters>
+        </task>
+      </scheduledTasks>
+    </completeXml>
+  </scheduledTask>
+</xl-ddm-data>

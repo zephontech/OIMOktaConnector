@@ -9,12 +9,10 @@ import com.thortech.util.logging.Logger;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import oracle.iam.application.vo.Attribute;
-import oracle.iam.application.vo.BasicAttribute;
+import oracle.iam.connectors.icfcommon.ITResource;
 import org.apache.http.Header;
 import org.apache.http.HttpEntity;
 import org.apache.http.HttpResponse;
@@ -156,40 +154,20 @@ public class ClientHandler {
         return client;
     }
     
-    public static Map<String, Object> createAuthParams(List<Attribute> advattrs,List<BasicAttribute> battrs)
-    {
-        Map<String, Object> authParams = new HashMap();
+    public static Map<String, Object> createAuthParams(ITResource resource) {
+        Map<String, Object> authParams = new HashMap<>();
         String[] names = {"orgUrl", "clientId", "keyId", "keyStorePath", "keyAlias", "keyStorePassword", "scopes"};
-        List<String> namesList = Arrays.asList(names);
-        
-        if (advattrs != null && !advattrs.isEmpty())
-        {
-            for(Attribute attr : advattrs)
-            {
-                String name = attr.getName();
-                if (namesList.contains(name))
-                {
-                    authParams.put(attr.getName(), attr.getValue());
-                    logger.debug("Loaded Okta authentication setting: " + name);
-                }
-                
+        for (String name : names) {
+            String value = resource.getValue(name);
+            if (value != null) {
+                authParams.put(name, value);
             }
         }
-        
-        if (battrs != null && !battrs.isEmpty())
-        {
-            for(BasicAttribute attr : battrs)
-            {
-                if (namesList.contains(attr.getName())) {
-                    authParams.put(attr.getName(), attr.getValue());
-                    logger.debug("Loaded Okta authentication setting: " + attr.getName());
-                }
-            }
+        String host = resource.getValue("orgUrl");
+        if (host == null || host.trim().isEmpty()) {
+            throw new IllegalStateException("The OIM IT resource is missing orgUrl.");
         }
-        
-        if (authParams.get("orgUrl") != null) {
-            authParams.put("host", authParams.get("orgUrl"));
-        }
+        authParams.put("host", host.trim());
         return authParams;
     }
     

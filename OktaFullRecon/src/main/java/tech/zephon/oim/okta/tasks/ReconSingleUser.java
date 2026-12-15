@@ -1,6 +1,5 @@
 package tech.zephon.oim.okta.tasks;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
 import oracle.iam.application.vo.Application;
@@ -10,10 +9,7 @@ import oracle.iam.connectors.icfcommon.recon.ReconEvent;
 import org.identityconnectors.common.StringUtil;
 import org.identityconnectors.common.logging.Log;
 import org.identityconnectors.framework.common.objects.ConnectorObject;
-import org.identityconnectors.framework.common.objects.Name;
 import org.identityconnectors.framework.common.objects.Uid;
-import org.identityconnectors.framework.common.objects.filter.Filter;
-import org.identityconnectors.framework.common.objects.filter.FilterBuilder;
 import tech.zephon.oim.okta.utils.ClientHandler;
 import tech.zephon.oim.okta.utils.OktaUserOperations;
 
@@ -66,20 +62,12 @@ public class ReconSingleUser extends OktaAccountReconTask {
         // The legacy DLA input is profile.userId when that attribute is on the account schema.
         boolean usesDlaId = accountForm.getSchemaAttribute() != null && accountForm.getSchemaAttribute().stream()
                 .anyMatch(attribute -> "userId".equals(attribute.getName()));
-        String guid = usesDlaId ? userOps.getUserGuidByDlaId(userId) : null;
-        Filter filter = usesDlaId ? FilterBuilder.equalTo(new Uid(guid)) : FilterBuilder.equalTo(new Name(userId));
-
-        List<ConnectorObject> matches = new ArrayList<>(2);
-        getConnectorFacade().search(getObjectClass(), filter, account -> {
-            if (usesDlaId ? guid.equals(account.getUid().getUidValue())
-                    : userId.equalsIgnoreCase(account.getName().getNameValue())) {
-                matches.add(account);
-            }
-            return matches.size() < 2 && !isStopped();
-        }, buildAttributesToGet());
-        if (matches.size() != 1) {
-            throw new IllegalStateException("Expected exactly one matching Okta account, found " + matches.size());
+        String guid = usesDlaId ? userOps.getUserGuidByDlaId(userId) : userOps.getUserGuidByLogin(userId);
+        ConnectorObject account = getConnectorFacade().getObject(
+                getObjectClass(), new Uid(guid), buildAccountAttributesToGet(null));
+        if (account == null || !guid.equals(account.getUid().getUidValue())) {
+            throw new IllegalStateException("Expected exactly one matching Okta account for UID " + guid);
         }
-        return matches.get(0);
+        return account;
     }
 }

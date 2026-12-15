@@ -5,6 +5,9 @@ OktaConn/build/
 # Local Okta configuration and credentials
 OktaTester/config.properties
 OktaTester/config.lab.properties
+OIMTester/config.properties
+connection-info.txt
+okta-recon-users.csv
 *.p12
 *.jks
 *.pem

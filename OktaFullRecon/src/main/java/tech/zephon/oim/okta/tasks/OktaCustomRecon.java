@@ -73,15 +73,15 @@ public class OktaCustomRecon extends OktaAccountReconTask {
                 log.ok("Preloaded Okta groups for {0} distinct users.", this.preloadedGroupsByUser.size());
             }
 
-            // 1. framework getting attributes based on the UI Schema
-            OperationOptions ooptions = buildAttributesToGet();
+            // 1. framework getting attributes based on the UI Schema (excluding groups, which come from staging)
             String incrementalAttribute = getIncrementalAttributeName();
             Filter searchFilter = getFilter();
             Long lastUpdatedCutoff = null;
             if (LAST_UPDATED.equalsIgnoreCase(incrementalAttribute)
                     && StringUtil.isNotBlank(getParameter(TPAR_LATEST_TOKEN))) {
                 // OIG appends the watermark as the right-hand side of the configured filter.
-                // Compare that timestamp in the handler because Okta returns lastUpdated as text.
+                // Extract the cutoff so OktaConnector pushes lastUpdated gt "..." server-side
+                // and TargetResultHandler enforces exact timestamp comparison for all connectors.
                 if (searchFilter instanceof AndFilter) {
                     AndFilter combined = (AndFilter) searchFilter;
                     lastUpdatedCutoff = readLastUpdatedCutoff(combined.getRight());
@@ -91,6 +91,7 @@ public class OktaCustomRecon extends OktaAccountReconTask {
                     searchFilter = null;
                 }
             }
+            OperationOptions ooptions = buildAccountAttributesToGet(lastUpdatedCutoff);
 
             // 2. get connector
             ConnectorFacade facade = getConnectorFacade();

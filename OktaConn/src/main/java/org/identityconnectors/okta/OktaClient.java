@@ -89,7 +89,19 @@ final class OktaClient {
 
     URI usersPage(int size) {
         // A Users API filter includes DEPROVISIONED records. Every Okta user has a lastUpdated timestamp.
-        return org.resolve(USERS + "?limit=" + size + "&filter=" + encode("lastUpdated gt \"1970-01-01T00:00:00.000Z\""));
+        return usersFilteredPage(size, "lastUpdated gt \"1970-01-01T00:00:00.000Z\"");
+    }
+
+    URI usersFilteredPage(int size, String filterExpression) {
+        return org.resolve(USERS + "?limit=" + size + "&filter=" + encode(filterExpression));
+    }
+
+    static String quoteFilterString(String value) {
+        try {
+            return JSON.writeValueAsString(value);
+        } catch (JsonProcessingException e) {
+            throw new IllegalArgumentException("Invalid Okta filter value.", e);
+        }
     }
 
     URI groupsPage(int size) {
@@ -184,12 +196,12 @@ final class OktaClient {
     }
 
     void addUserToGroup(String groupId, String uid) {
-        requireSuccess(call("PUT", org.resolve(GROUPS + "/" + safeId(groupId) + "/users/" + safeId(uid)), null),
+        requireUserSuccess(call("PUT", org.resolve(GROUPS + "/" + safeId(groupId) + "/users/" + safeId(uid)), null),
                 "add user to group");
     }
 
     void removeUserFromGroup(String groupId, String uid) {
-        requireSuccess(call("DELETE", org.resolve(GROUPS + "/" + safeId(groupId) + "/users/" + safeId(uid)), null),
+        requireUserSuccess(call("DELETE", org.resolve(GROUPS + "/" + safeId(groupId) + "/users/" + safeId(uid)), null),
                 "remove user from group");
     }
 

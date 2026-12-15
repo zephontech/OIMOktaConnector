@@ -51,7 +51,7 @@ public class OktaGroupChangeRecon extends OktaAccountReconTask {
         }
         GroupMapping groupMapping = resolveGroupMapping(accountForm, fields);
         ConnectorFacade connector = getConnectorFacade();
-        OperationOptions options = buildAttributesToGet();
+        OperationOptions options = buildAccountAttributesToGet(null);
         String lastUser = null;
         int submitted = 0;
         int unchanged = 0;

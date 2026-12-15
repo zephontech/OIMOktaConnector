@@ -1,4 +1,4 @@
-﻿# Okta Users ICF connector
+# Okta Users ICF connector
 
 This standalone Java 8 connector lets Oracle Identity Governance (OIG) provision and reconcile Okta user accounts. It uses the Okta Users and User Lifecycle APIs with an OAuth service app.
 
@@ -16,10 +16,16 @@ The build produces:
 
 | Artifact | Contents |
 | --- | --- |
-| `target/org.identityconnectors.okta-1.3.1.jar` | ICF bundle with its JSON dependencies |
-| `target/OktaUsers-1.3.1.zip` | OIG application onboarding package with the ICF bundle, connector descriptor, and Target template |
+| `target/org.identityconnectors.okta-1.3.0.jar` | ICF bundle with its JSON dependencies |
+| `target/OktaUsers-1.3.0.zip` | OIG application onboarding package with the ICF bundle, connector descriptor, and Target template |
 
 Maven writes build output to the conventional `target/` directory. The connector and onboarding package still need validation on the target OIG release and Okta tenant.
+
+### Deploy a rebuild to an existing application
+
+Keep the ICF bundle version at `1.3.0` for routine rebuilds. The bundle manifest, connector installer descriptor, and Target application template all pin that version. A version change requires updating those references together with the OIG application configuration.
+
+For a code-only update, replace the deployed `org.identityconnectors.okta-1.3.0.jar` using the existing ICF deployment method. For an external Java Connector Server, stop the server, replace the bundle in its bundles directory, and start it again. For an OIG-hosted bundle, replace the existing `ICFBundle` entry through the OIG JAR deployment process for your release. Run **Test Connection** on the existing application and verify the changed behavior with a targeted reconciliation or provisioning test. Use the onboarding ZIP when creating an application from the template.
 
 ## Built-in Okta OAuth
 
@@ -59,7 +65,7 @@ For custom authentication deployments, include the provider and its runtime depe
 ## Register a nonproduction OIG Target application
 
 1. Extract the ZIP and copy the extracted package directory into `OIM_HOME/server/ConnectorDefaultDirectory`. In Identity Self Service, open **Manage → Applications → Create → Target**, choose **Connector Package**, and select **Okta Users ICF** for the standard package or **Okta Users ICF Custom Auth** for the optional package. Alternatively, use a configured Java Connector Server with the same bundle.
-2. Enter the connection settings and run **Test Connection**. Confirm the resolved bundle name is `org.identityconnectors.okta` or `org.identityconnectors.okta.customauth`, the version is `1.3.1`, and the class is `org.identityconnectors.okta.OktaConnector`.
+2. Enter the connection settings and run **Test Connection**. Confirm the resolved bundle name is `org.identityconnectors.okta` or `org.identityconnectors.okta.customauth`, the version is `1.3.0`, and the class is `org.identityconnectors.okta.OktaConnector`.
 3. Review form mappings and identity correlation before publishing. The template uses Okta `id` as the account key (`__UID__`) and maps `profile.login` to `__NAME__`. The initial owner correlation compares Okta login to OIG User Login. Adjust that rule if your directory uses a different identifier.
 4. Run the Target User Reconciliation job manually before scheduling it. Set a small page size for the first test and confirm that records on subsequent pages, including a deprovisioned account if available, arrive under the right OIG identities. Then create a staged test user, activate it, rename its login, and confirm that reconciliation preserves its account link. [Oracle Application Onboarding](https://docs.oracle.com/en/middleware/idm/identity-governance/14.1.2/omusg/managing-application-onboarding.html)
 
@@ -115,5 +121,5 @@ The standard full user reconciliation pages through `/api/v1/users`, then calls 
 
 For a large weekly full reconciliation, use a custom scheduled task that first retrieves all managed group memberships with the paginated Groups API and stages `(user ID, group ID)` pairs in a run-specific temporary table. It can then enumerate users and join their group IDs from the staged data without making one membership REST call per user. The custom task must perform or feed the account reconciliation itself: launching the standard Target User Reconciliation after preloading the table still invokes the per-user `/users/{id}/groups` calls. Complete and validate the membership load before reconciling users, deduplicate each user/group pair, and include users with no group memberships. Keep the group lookup reconciliation so OIG also has the group IDs and names. [Okta Groups API](https://developer.okta.com/docs/api/openapi/okta-management/management/tag/group)
 
-The connector currently translates a UID equality filter to a direct user lookup. It doesn't implement incremental `lastUpdated` reconciliation; don't assume an arbitrary filter will turn the full user search into an incremental query.
+The connector translates `__UID__` equality to a direct user lookup, `__NAME__` equality to `profile.login eq "..."`, and `lastUpdated` greater-than filters (or the `updatedAfter` `OperationOption`) to `lastUpdated gt "..."`. When `OperationOptions` omits `groups` from `ATTRS_TO_GET` (as `OktaCustomRecon` and `OktaGroupChangeRecon` do), the connector skips per-user `/api/v1/users/{id}/groups` calls. It also implements `UpdateAttributeValuesOp` so child-form group additions and removals execute as single `PUT`/`DELETE` calls without read-modify-write races.
 

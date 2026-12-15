@@ -155,41 +155,42 @@ filter. A filter or incremental condition makes the run partial and is not a
 replacement for the scheduled full reconciliation.
 
 For an incremental account run, set `Incremental Recon Attribute` to
-`lastUpdated` and leave `Latest Token` empty for the first run. The task parses
-Okta's timestamp and compares it to the saved token before submitting each
-account event. Use the full run to reconcile group membership changes across
-all accounts.
+`lastUpdated` and leave `Latest Token` empty for the first run. When paired with
+`OktaConnector`, the task pushes `lastUpdated gt "..."` down to Okta via the
+`updatedAfter` `OperationOption` and also compares timestamps in the handler for
+exact watermark fidelity (and Generic REST compatibility). Use the full run to
+reconcile group membership changes across all accounts.
 
 ## Run order and scheduling
 
-The plugin includes `MasterJobScheduledTask` (`MasterJobScheduler`) to run the
-pipeline in order. Its lookup definition uses numeric lookup codes as sequence
-numbers and each Decode value as the exact OIG scheduled job name to trigger.
-For example, use code `10` for the scheduled `InsertOktaGroups` job and code
-`20` for the scheduled `OktaCustomRecon` job. The master triggers each job in
-that order, waits for its scheduler history, stops the chain on a reported
-failure, and records the failed job name so a subsequent master run can resume
-from that job. After all child jobs succeed, it clears `Last Failed Job Name`.
+Create two OIG jobs using the `MasterJobScheduler` scheduled task, implemented
+by `MasterJobScheduledTask`. Give each master a separate lookup. The numeric
+lookup codes set the order, and each Decode is the exact OIG child job name.
+These example master job and lookup names use the existing lab child jobs.
 
-1. `InsertOktaGroups` replaces the group-membership snapshot.
-2. `OktaCustomRecon` runs for the Okta account object with the full population
-   in scope.
+| Master job | Lookup Definition Name | Code 10 | Code 20 |
+| --- | --- | --- | --- |
+| `Okta Full Account Master` | `Lookup.Okta.Schedule.FullAccount` | `InsertOktaGroups` | `Okta Custom Search Recon Task` |
+| `Okta Group Change Master` | `Lookup.Okta.Schedule.GroupChange` | `InsertOktaGroups` | `Okta Group Change Recon` |
 
-Schedule the Group Incremental job (`Okta Group Change Recon`) independently,
-typically the day after `InsertOktaGroups` and `OktaCustomRecon` run. OIG can
-finish the scheduler job before applying the submitted reconciliation events.
-The group job reads the latest published snapshot when it starts. For an
-isolated membership retest, let OIG apply the baseline account events before
-making fresh group changes. Refresh the snapshot and check the group job's
-submitted and already-matched counts, then verify the final OIG group rows.
-An unchanged refresh should queue zero users.
+Set recurring schedules on the two masters and leave the child jobs available
+for on-demand triggers. Both masters can reuse the same `InsertOktaGroups`
+job for `OktaUsers`. The full account job runs for the whole account
+population with **Filter**, **Incremental Recon Attribute**, and **Latest
+Token** blank. The group change job processes the pending users after the
+refresh and reconciles their current group memberships. An unchanged refresh
+adds zero users to the pending queue. Entries already pending remain eligible
+for processing.
 
 The master task requires `Lookup Definition Name`, `Schedule Job Name`, and
 `Sleep Time`; `Last Failed Job Name` is used to resume after a recorded
 failure. Set `Schedule Job Name` to the master job's own OIG scheduled job
-name, and set `Sleep Time` to a positive polling interval in seconds. Before
-triggering each child, the implementation records its latest history ID and
-waits for a newer history record. In this implementation, history status codes
+name, set `Sleep Time` to a positive polling interval in seconds, and leave
+`Last Failed Job Name` blank when creating each job. The master stops on a
+reported child failure and saves its name for the next run. It clears the
+parameter after all children succeed. Before triggering each child, the
+implementation records its latest history ID and waits for a newer history
+record. In this implementation, history status codes
 `1` and `5` are treated as running, `2` as successful, and other statuses as
 failures. Verify that mapping against the OIG version in use.
 
@@ -201,9 +202,11 @@ task. When an empty group set is intentional, set `Allow Empty Groups` to
 result and logs and confirm the inserted membership count is plausible for the
 environment.
 
-The loader, full account task, and group change task share a database lock per
-IT resource. Schedule them in order so jobs for the same resource do not
-compete for that lock. Keep the periodic full account workflow for full coverage.
+Stagger the two master schedules for the same IT resource so their child jobs
+do not overlap. The loader, full account task, and group change task share a
+database lock for that resource. Allow time for OIG to apply submitted recon
+events after scheduler completion. Verify the final account and group rows
+before using them as the baseline for another test.
 
 `ReconSingleUser` uses the same account and group mappings and retrieves the
 selected user's current memberships directly from Okta. Set `Application Name`

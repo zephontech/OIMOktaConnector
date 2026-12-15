@@ -119,6 +119,17 @@ public class OktaUserOperations {
         return users.get(0).path("id").asText();
     }
 
+    public String getUserGuidByLogin(String login) throws Exception {
+        URI uri = new URIBuilder(hostName).setPath("/api/v1/users")
+                .setParameter("filter", "profile.login eq " + JSON.writeValueAsString(login)).build();
+        List<JsonNode> users = getAccountRecords(uri);
+        if (users.size() != 1 || !login.equalsIgnoreCase(users.get(0).path("profile").path("login").asText())
+                || users.get(0).path("id").asText().trim().isEmpty()) {
+            throw new IllegalStateException("Expected exactly one Okta user with the configured login");
+        }
+        return users.get(0).path("id").asText();
+    }
+
     private List<JsonNode> getAccountRecords(URI firstPage) throws Exception {
         List<JsonNode> records = new ArrayList<>();
         Set<URI> visited = new HashSet<>();

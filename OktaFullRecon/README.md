@@ -1,9 +1,10 @@
 # OIG Okta Full Recon Scheduled Tasks
 
 This Java 8 Maven project builds the OIG scheduler plugin used by the Okta
-full-recon pipeline. `InsertOktaGroups` stages group membership data;
-`OktaCustomRecon` enriches user reconciliation events from that staging data;
-`MasterJobScheduler` runs the two jobs in order and resumes from a failed job.
+reconciliation pipeline. `InsertOktaGroups` stages group membership data.
+`OktaCustomRecon` reconciles the full account population, and
+`OktaGroupChangeRecon` reconciles group memberships for queued users. Use one
+`MasterJobScheduler` job per workflow to refresh the groups before reconciling.
 
 ## Build
 

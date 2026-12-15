@@ -33,6 +33,7 @@ import org.identityconnectors.framework.api.ConnectorInfo;
 import org.identityconnectors.framework.api.ConnectorInfoManagerFactory;
 import org.identityconnectors.framework.api.ConnectorKey;
 import org.identityconnectors.framework.api.operations.DeleteApiOp;
+import org.identityconnectors.framework.api.operations.UpdateApiOp;
 import org.identityconnectors.framework.common.exceptions.ConfigurationException;
 import org.identityconnectors.framework.common.exceptions.ConnectorIOException;
 import org.identityconnectors.framework.common.objects.Attribute;
@@ -40,6 +41,8 @@ import org.identityconnectors.framework.common.objects.AttributeBuilder;
 import org.identityconnectors.framework.common.objects.ConnectorObject;
 import org.identityconnectors.framework.common.objects.Name;
 import org.identityconnectors.framework.common.objects.ObjectClass;
+import org.identityconnectors.framework.common.objects.OperationOptions;
+import org.identityconnectors.framework.common.objects.OperationOptionsBuilder;
 import org.identityconnectors.framework.common.objects.OperationalAttributes;
 import org.identityconnectors.framework.common.objects.Uid;
 import org.identityconnectors.framework.common.objects.filter.FilterBuilder;
@@ -60,6 +63,10 @@ public final class OktaConnectorSmokeTest {
     private volatile boolean unsafeNextLink;
     private volatile boolean repeatNextLink;
     private volatile int listCalls;
+    private volatile int userGroupsCalls;
+    private volatile int groupMutationCalls;
+    private volatile String lastUsersQuery;
+    private final Set<String> testUserGroups = new HashSet<>();
     private volatile int tokenCalls;
     private volatile int lifecycleCalls;
     private volatile boolean activationPending;
@@ -92,10 +99,22 @@ public final class OktaConnectorSmokeTest {
                     .anyMatch(field -> "rabbitcompany".equals(field.getName()) && String.class.equals(field.getType())
                             && !field.isRequired()), "configured attribute appears in the ICF schema as optional");
             check(!facade.getSupportedOperations().contains(DeleteApiOp.class), "delete is disabled");
+            check(facade.getSupportedOperations().contains(UpdateApiOp.class),
+                    "incremental group updates are supported");
             facade.test();
             throttleNextList = true;
             List<ConnectorObject> users = search(facade);
             check(users.size() == 2, "two pages reconcile after HTTP 429");
+            check(userGroupsCalls == 2, "default search fetches groups per account");
+
+            int groupsBeforeAccountOnly = userGroupsCalls;
+            OperationOptions accountOnly = new OperationOptionsBuilder()
+                    .setAttributesToGet(Name.NAME, "email", "status", "lastUpdated")
+                    .build();
+            List<ConnectorObject> withoutGroups = new ArrayList<>();
+            facade.search(ACCOUNT, null, withoutGroups::add, accountOnly);
+            check(withoutGroups.size() == 2 && userGroupsCalls == groupsBeforeAccountOnly,
+                    "omitting groups from ATTRS_TO_GET skips per-user /groups HTTP calls");
             check("RECON-EXISTING".equals(companyValue(users.get(0))), "reconciliation reads the configured attribute");
             check(users.get(1).getAttributeByName("rabbitcompany") == null, "older account can omit a custom field");
             check("DEPROVISIONED".equals(users.get(1).getAttributeByName("status").getValue().get(0)),
@@ -109,8 +128,33 @@ public final class OktaConnectorSmokeTest {
                     selected::add, null);
             check(selected.size() == 1 && "00uOld".equals(selected.get(0).getUid().getUidValue()), "account filter");
 
+            List<ConnectorObject> byLogin = new ArrayList<>();
+            facade.search(ACCOUNT, FilterBuilder.equalTo(new Name("old@example.com")), byLogin::add, accountOnly);
+            check(byLogin.size() == 1 && "00uOld".equals(byLogin.get(0).getUid().getUidValue())
+                    && lastUsersQuery != null && lastUsersQuery.contains("profile.login eq \"old@example.com\""),
+                    "Name equality filter pushes profile.login eq query to Okta");
+
+            List<ConnectorObject> incremental = new ArrayList<>();
+            facade.search(ACCOUNT,
+                    FilterBuilder.greaterThan(AttributeBuilder.build("lastUpdated", "2025-12-31T00:00:00.000Z")),
+                    incremental::add, accountOnly);
+            check(incremental.size() == 1 && lastUsersQuery != null
+                    && lastUsersQuery.contains("lastUpdated gt \"2025-12-31T00:00:00.000Z\""),
+                    "lastUpdated GreaterThanFilter pushes server-side filter to Okta");
+
+            OperationOptions withUpdatedAfter = new OperationOptionsBuilder()
+                    .setAttributesToGet(Name.NAME, "email", "status", "lastUpdated")
+                    .setOption("updatedAfter", 1767139200000L) // 2025-12-31T00:00:00.000Z
+                    .build();
+            List<ConnectorObject> incrementalByOption = new ArrayList<>();
+            facade.search(ACCOUNT, null, incrementalByOption::add, withUpdatedAfter);
+            check(incrementalByOption.size() == 1 && lastUsersQuery != null
+                    && lastUsersQuery.contains("lastUpdated gt \"2025-12-31T00:00:00.000Z\""),
+                    "updatedAfter OperationOption pushes server-side filter to Okta");
+
             Uid uid = facade.create(ACCOUNT, attributes(new Name(login), AttributeBuilder.build("firstName", "Test"),
                     AttributeBuilder.build("lastName", "Account"), AttributeBuilder.build("email", login),
+                    AttributeBuilder.build(ENABLE, false),
                     AttributeBuilder.build("rabbitcompany", "CREATED")), null);
             check("00uTest".equals(uid.getUidValue()), "create returns immutable UID");
             check("CREATED".equals(companyValue(facade.getObject(ACCOUNT, uid, null))), "created custom value is readable");
@@ -139,8 +183,16 @@ public final class OktaConnectorSmokeTest {
             check(lifecycleCalls == 3, "an activation already in progress is not repeated");
             activationPending = false;
 
+            int groupsBeforeDelta = userGroupsCalls;
+            facade.addAttributeValues(ACCOUNT, uid, attributes(AttributeBuilder.build("groups", "00gAlpha")), null);
+            check(testUserGroups.contains("00gAlpha") && groupMutationCalls == 1 && userGroupsCalls == groupsBeforeDelta,
+                    "addAttributeValues calls PUT directly without reading current groups");
+            facade.removeAttributeValues(ACCOUNT, uid, attributes(AttributeBuilder.build("groups", "00gAlpha")), null);
+            check(!testUserGroups.contains("00gAlpha") && groupMutationCalls == 2 && userGroupsCalls == groupsBeforeDelta,
+                    "removeAttributeValues calls DELETE directly without reading current groups");
+
             unsafeNextLink = true;
-            expectPagingFailure(facade, "outside the configured Users endpoint");
+            expectPagingFailure(facade, "outside the current API endpoint");
             unsafeNextLink = false;
             repeatNextLink = true;
             expectPagingFailure(facade, "repeated Users API pagination link");
@@ -212,7 +264,7 @@ public final class OktaConnectorSmokeTest {
 
     private APIConfiguration configuration(String jarPath) throws IOException {
         ConnectorInfo info = ConnectorInfoManagerFactory.getInstance().getLocalManager(Paths.get(jarPath).toUri().toURL())
-                .findConnectorInfo(new ConnectorKey(bundleName, "1.3.1",
+                .findConnectorInfo(new ConnectorKey(bundleName, "1.3.0",
                         "org.identityconnectors.okta.OktaConnector"));
         check(info != null, "bundled connector can be discovered");
         APIConfiguration config = info.createDefaultAPIConfiguration();
@@ -278,7 +330,10 @@ public final class OktaConnectorSmokeTest {
                 } else if ("/api/v1/users/missing".equals(path)) {
                     reply(request, 404, "{}");
                 } else if (path.startsWith("/api/v1/users/") && path.endsWith("/groups")) {
+                    userGroupsCalls++;
                     reply(request, 200, "[]");
+                } else if (path.startsWith("/api/v1/groups/") && path.contains("/users/")) {
+                    groupMembership(request, path);
                 } else if (path.startsWith("/api/v1/users/00uTest/lifecycle/")) {
                     lifecycle(request, path.substring(path.lastIndexOf('/') + 1));
                 } else {
@@ -340,7 +395,16 @@ public final class OktaConnectorSmokeTest {
             reply(request, 429, "{}");
             return;
         }
-        String query = request.getRequestURI().getQuery();
+        String query = URLDecoder.decode(request.getRequestURI().getRawQuery(), "UTF-8");
+        lastUsersQuery = query;
+        if (query.contains("profile.login eq \"old@example.com\"")) {
+            reply(request, 200, "[" + userJson("00uOld", "old@example.com", "DEPROVISIONED") + "]");
+            return;
+        }
+        if (query.contains("lastUpdated gt \"2025-12-31T00:00:00.000Z\"")) {
+            reply(request, 200, "[" + userJson("00uTest", login, status) + "]");
+            return;
+        }
         if (query.contains("after=page2")) {
             reply(request, 200, "[" + userJson("00uOld", "old@example.com", "DEPROVISIONED") + "]");
             return;
@@ -389,6 +453,23 @@ public final class OktaConnectorSmokeTest {
         reply(request, 200, "{}");
     }
 
+    private void groupMembership(HttpExchange request, String path) throws IOException {
+        String[] segments = path.split("/");
+        String groupId = segments[4];
+        String userId = segments[6];
+        check("00uTest".equals(userId), "group membership user ID");
+        groupMutationCalls++;
+        if ("PUT".equals(request.getRequestMethod())) {
+            testUserGroups.add(groupId);
+            reply(request, 204, "");
+        } else if ("DELETE".equals(request.getRequestMethod())) {
+            testUserGroups.remove(groupId);
+            reply(request, 204, "");
+        } else {
+            throw new AssertionError("Invalid group membership method " + request.getRequestMethod());
+        }
+    }
+
     private static Object companyValue(ConnectorObject user) {
         Attribute attribute = user.getAttributeByName("rabbitcompany");
         return attribute == null ? null : attribute.getValue().get(0);
@@ -413,6 +494,10 @@ public final class OktaConnectorSmokeTest {
 
     private static void reply(HttpExchange request, int status, String body) throws IOException {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        if (status == 204) {
+            request.sendResponseHeaders(status, -1);
+            return;
+        }
         request.getResponseHeaders().add("Content-Type", "application/json");
         request.sendResponseHeaders(status, bytes.length);
         try (OutputStream stream = request.getResponseBody()) {

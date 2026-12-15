@@ -3,6 +3,11 @@ package org.identityconnectors.okta;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.net.URI;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -31,9 +36,11 @@ import org.identityconnectors.framework.common.objects.ResultsHandler;
 import org.identityconnectors.framework.common.objects.Schema;
 import org.identityconnectors.framework.common.objects.SchemaBuilder;
 import org.identityconnectors.framework.common.objects.Uid;
+import org.identityconnectors.framework.common.objects.filter.AndFilter;
 import org.identityconnectors.framework.common.objects.filter.EqualsFilter;
 import org.identityconnectors.framework.common.objects.filter.Filter;
 import org.identityconnectors.framework.common.objects.filter.FilterTranslator;
+import org.identityconnectors.framework.common.objects.filter.GreaterThanFilter;
 import org.identityconnectors.framework.spi.Configuration;
 import org.identityconnectors.framework.spi.ConnectorClass;
 import org.identityconnectors.framework.spi.PoolableConnector;
@@ -41,18 +48,23 @@ import org.identityconnectors.framework.spi.operations.CreateOp;
 import org.identityconnectors.framework.spi.operations.SchemaOp;
 import org.identityconnectors.framework.spi.operations.SearchOp;
 import org.identityconnectors.framework.spi.operations.TestOp;
+import org.identityconnectors.framework.spi.operations.UpdateAttributeValuesOp;
 import org.identityconnectors.framework.spi.operations.UpdateOp;
 
 @ConnectorClass(
         configurationClass = OktaConfiguration.class,
         displayNameKey = "connector.display",
         messageCatalogPaths = "org/identityconnectors/okta/Messages")
-public final class OktaConnector implements PoolableConnector, SchemaOp, TestOp, SearchOp<String>, CreateOp, UpdateOp {
+public final class OktaConnector implements PoolableConnector, SchemaOp, TestOp, SearchOp<OktaConnector.OktaQuery>,
+        CreateOp, UpdateOp, UpdateAttributeValuesOp {
     private static final Log LOG = Log.getLog(OktaConnector.class);
     private static final String ENABLE = OperationalAttributes.ENABLE_NAME;
     private static final String STATUS = "status";
     private static final String LAST_UPDATED = "lastUpdated";
     private static final String GROUPS = "groups";
+    private static final String OP_UPDATED_AFTER = "updatedAfter";
+    private static final DateTimeFormatter OKTA_TIMESTAMP =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
     private static final ObjectClass GROUP = new ObjectClass("__GROUP__");
     private static final Set<String> REQUIRED_PROFILE = new HashSet<>(Arrays.asList("firstName", "lastName", "email"));
     private static final Map<String, String> STANDARD_PROFILE = standardProfileAttributes();
@@ -169,27 +181,64 @@ public final class OktaConnector implements PoolableConnector, SchemaOp, TestOp,
     }
 
     @Override
-    public FilterTranslator<String> createFilterTranslator(ObjectClass objectClass, OperationOptions options) {
-        requireSupported(objectClass);
-        return filter -> Collections.singletonList(uidEquals(filter));
+    public Uid addAttributeValues(ObjectClass objectClass, Uid uid, Set<Attribute> valuesToAdd, OperationOptions options) {
+        requireAccount(objectClass);
+        requireGroupsOnly(valuesToAdd);
+        String id = uid.getUidValue();
+        for (String groupId : groupValues(valuesToAdd)) {
+            client.addUserToGroup(groupId, id);
+        }
+        return uid;
     }
 
     @Override
-    public void executeQuery(ObjectClass objectClass, String uid, ResultsHandler handler, OperationOptions options) {
+    public Uid removeAttributeValues(ObjectClass objectClass, Uid uid, Set<Attribute> valuesToRemove, OperationOptions options) {
+        requireAccount(objectClass);
+        requireGroupsOnly(valuesToRemove);
+        String id = uid.getUidValue();
+        for (String groupId : groupValues(valuesToRemove)) {
+            client.removeUserFromGroup(groupId, id);
+        }
+        return uid;
+    }
+
+    private static void requireGroupsOnly(Set<Attribute> attributes) {
+        for (Attribute attribute : attributes) {
+            if (!AttributeUtil.namesEqual(GROUPS, attribute.getName())) {
+                throw new UnsupportedOperationException(
+                        "Incremental attribute value updates are only supported for groups: " + attribute.getName());
+            }
+        }
+    }
+
+    @Override
+    public FilterTranslator<OktaQuery> createFilterTranslator(ObjectClass objectClass, OperationOptions options) {
+        requireSupported(objectClass);
+        return filter -> {
+            OktaQuery query = GROUP.equals(objectClass) ? translateGroupFilter(filter) : translateAccountFilter(filter);
+            return Collections.singletonList(query);
+        };
+    }
+
+    @Override
+    public void executeQuery(ObjectClass objectClass, OktaQuery query, ResultsHandler handler, OperationOptions options) {
         requireSupported(objectClass);
         if (GROUP.equals(objectClass)) {
-            searchGroups(uid, handler);
+            searchGroups(query == null ? null : query.uid, handler);
             return;
         }
-        if (uid != null) {
-            JsonNode user = client.findUser(uid);
+        if (query != null && query.uid != null) {
+            JsonNode user = client.findUser(query.uid);
             if (user != null) {
-                handler.handle(toAccount(user));
+                handler.handle(toAccount(user, options));
             }
             return;
         }
 
-        URI page = client.usersPage(configuration.getPageSize());
+        String filterExpr = effectiveUserFilter(query, options);
+        URI page = filterExpr == null
+                ? client.usersPage(configuration.getPageSize())
+                : client.usersFilteredPage(configuration.getPageSize(), filterExpr);
         Set<URI> visited = new HashSet<>();
         while (page != null) {
             if (!visited.add(page)) {
@@ -197,7 +246,7 @@ public final class OktaConnector implements PoolableConnector, SchemaOp, TestOp,
             }
             OktaClient.Response response = client.list(page);
             for (JsonNode user : readUsers(response)) {
-                if (!handler.handle(toAccount(user))) {
+                if (!handler.handle(toAccount(user, options))) {
                     return;
                 }
             }
@@ -293,7 +342,7 @@ public final class OktaConnector implements PoolableConnector, SchemaOp, TestOp,
         return users;
     }
 
-    private ConnectorObject toAccount(JsonNode user) {
+    private ConnectorObject toAccount(JsonNode user, OperationOptions options) {
         JsonNode profile = user.path("profile");
         String status = responseText(user, STATUS);
         ConnectorObjectBuilder builder = new ConnectorObjectBuilder().setObjectClass(ObjectClass.ACCOUNT)
@@ -310,16 +359,30 @@ public final class OktaConnector implements PoolableConnector, SchemaOp, TestOp,
                 throw new ConnectorIOException("Configured Okta profile attribute " + name + " is not a string.");
             }
         }
-        JsonNode memberships = client.userGroups(responseText(user, "id"));
-        if (!memberships.isArray()) {
-            throw new ConnectorIOException("Okta returned an unexpected user groups response.");
-        }
-        for (JsonNode group : memberships) {
-            if (isManagedGroup(group)) {
-                builder.addAttribute(GROUPS, responseText(group, "id"));
+        if (shouldFetchGroups(options)) {
+            JsonNode memberships = client.userGroups(responseText(user, "id"));
+            if (!memberships.isArray()) {
+                throw new ConnectorIOException("Okta returned an unexpected user groups response.");
+            }
+            for (JsonNode group : memberships) {
+                if (isManagedGroup(group)) {
+                    builder.addAttribute(GROUPS, responseText(group, "id"));
+                }
             }
         }
         return builder.build();
+    }
+
+    private static boolean shouldFetchGroups(OperationOptions options) {
+        if (options == null || options.getAttributesToGet() == null) {
+            return true;
+        }
+        for (String attr : options.getAttributesToGet()) {
+            if (GROUPS.equalsIgnoreCase(attr)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void addText(ConnectorObjectBuilder builder, JsonNode object, String name) {
@@ -328,14 +391,113 @@ public final class OktaConnector implements PoolableConnector, SchemaOp, TestOp,
         }
     }
 
-    private static String uidEquals(Filter filter) {
+    private static OktaQuery translateGroupFilter(Filter filter) {
         if (filter instanceof EqualsFilter) {
             Attribute attribute = ((EqualsFilter) filter).getAttribute();
             if (AttributeUtil.namesEqual(Uid.NAME, attribute.getName())) {
-                return AttributeUtil.getStringValue(attribute);
+                String uid = AttributeUtil.getStringValue(attribute);
+                if (uid != null && !uid.trim().isEmpty()) {
+                    return OktaQuery.byUid(uid);
+                }
             }
         }
         return null;
+    }
+
+    private static OktaQuery translateAccountFilter(Filter filter) {
+        if (filter == null) {
+            return null;
+        }
+        if (filter instanceof EqualsFilter) {
+            Attribute attribute = ((EqualsFilter) filter).getAttribute();
+            if (AttributeUtil.namesEqual(Uid.NAME, attribute.getName())) {
+                String uid = AttributeUtil.getStringValue(attribute);
+                return uid == null || uid.trim().isEmpty() ? null : OktaQuery.byUid(uid);
+            }
+            if (AttributeUtil.namesEqual(Name.NAME, attribute.getName())) {
+                String login = AttributeUtil.getStringValue(attribute);
+                return login == null || login.trim().isEmpty()
+                        ? null
+                        : OktaQuery.byFilter("profile.login eq " + OktaClient.quoteFilterString(login));
+            }
+            return null;
+        }
+        if (filter instanceof GreaterThanFilter) {
+            Attribute attribute = ((GreaterThanFilter) filter).getAttribute();
+            if (LAST_UPDATED.equalsIgnoreCase(attribute.getName())) {
+                String timestamp = toOktaTimestamp(AttributeUtil.getSingleValue(attribute));
+                return timestamp == null ? null : OktaQuery.byFilter("lastUpdated gt \"" + timestamp + "\"");
+            }
+            return null;
+        }
+        if (filter instanceof AndFilter) {
+            AndFilter and = (AndFilter) filter;
+            OktaQuery left = translateAccountFilter(and.getLeft());
+            OktaQuery right = translateAccountFilter(and.getRight());
+            if (left != null && right != null && left.filterExpression != null && right.filterExpression != null) {
+                return OktaQuery.byFilter("(" + left.filterExpression + ") and (" + right.filterExpression + ")");
+            }
+        }
+        return null;
+    }
+
+    private static String effectiveUserFilter(OktaQuery query, OperationOptions options) {
+        String filterExpr = query == null ? null : query.filterExpression;
+        if (options != null && options.getOptions() != null) {
+            Object rawUpdatedAfter = options.getOptions().get(OP_UPDATED_AFTER);
+            if (rawUpdatedAfter != null) {
+                String timestamp = toOktaTimestamp(rawUpdatedAfter);
+                if (timestamp == null) {
+                    throw new IllegalArgumentException("Invalid updatedAfter OperationOption value: " + rawUpdatedAfter);
+                }
+                String cutoffExpr = "lastUpdated gt \"" + timestamp + "\"";
+                filterExpr = filterExpr == null ? cutoffExpr : "(" + filterExpr + ") and (" + cutoffExpr + ")";
+            }
+        }
+        return filterExpr;
+    }
+
+    private static String toOktaTimestamp(Object value) {
+        if (value instanceof Number) {
+            return OKTA_TIMESTAMP.format(Instant.ofEpochMilli(((Number) value).longValue()));
+        }
+        if (value instanceof String) {
+            String text = ((String) value).trim();
+            if (text.isEmpty()) {
+                return null;
+            }
+            if (text.matches("-?\\d+")) {
+                try {
+                    return OKTA_TIMESTAMP.format(Instant.ofEpochMilli(Long.parseLong(text)));
+                } catch (NumberFormatException e) {
+                    return null;
+                }
+            }
+            try {
+                return OKTA_TIMESTAMP.format(OffsetDateTime.parse(text).toInstant());
+            } catch (DateTimeParseException e) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    static final class OktaQuery {
+        final String uid;
+        final String filterExpression;
+
+        private OktaQuery(String uid, String filterExpression) {
+            this.uid = uid;
+            this.filterExpression = filterExpression;
+        }
+
+        static OktaQuery byUid(String uid) {
+            return new OktaQuery(uid, null);
+        }
+
+        static OktaQuery byFilter(String filterExpression) {
+            return new OktaQuery(null, filterExpression);
+        }
     }
 
     private ObjectNode buildProfile(Set<Attribute> attributes) {

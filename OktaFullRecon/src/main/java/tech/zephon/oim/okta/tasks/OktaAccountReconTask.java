@@ -17,8 +17,12 @@ import oracle.iam.connectors.icfcommon.recon.ReconEvent;
 import oracle.iam.platform.Platform;
 import org.identityconnectors.common.StringUtil;
 import org.identityconnectors.framework.common.objects.ConnectorObject;
+import org.identityconnectors.framework.common.objects.OperationOptions;
+import org.identityconnectors.framework.common.objects.OperationOptionsBuilder;
 
 public abstract class OktaAccountReconTask extends AbstractReconTask {
+
+    protected static final String OP_UPDATED_AFTER = "updatedAfter";
 
     protected final Application getApplication() throws Exception {
         String applicationName = getParameter(TPAR_APPLICATION_NAME, true);
@@ -52,6 +56,37 @@ public abstract class OktaAccountReconTask extends AbstractReconTask {
                 getReconciliationService().getDefaultDateFormat());
         groups.apply(event, prefixedGroupIds);
         return event;
+    }
+
+    /**
+     * Builds OperationOptions omitting the multi-valued {@code groups} attribute (since
+     * group memberships are supplied separately from the staging snapshot or direct API)
+     * and optionally passing {@code updatedAfter} so {@code OktaConnector} can push
+     * incremental {@code lastUpdated gt "..."} filters down to Okta.
+     */
+    protected final OperationOptions buildAccountAttributesToGet(Long updatedAfterMillis) {
+        OperationOptions base = buildAttributesToGet();
+        OperationOptionsBuilder builder = new OperationOptionsBuilder();
+        if (base != null && base.getOptions() != null) {
+            for (Map.Entry<String, Object> entry : base.getOptions().entrySet()) {
+                if (!OperationOptions.OP_ATTRIBUTES_TO_GET.equals(entry.getKey())) {
+                    builder.setOption(entry.getKey(), entry.getValue());
+                }
+            }
+        }
+        if (base != null && base.getAttributesToGet() != null) {
+            List<String> filtered = new ArrayList<>();
+            for (String attr : base.getAttributesToGet()) {
+                if (!"groups".equalsIgnoreCase(attr)) {
+                    filtered.add(attr);
+                }
+            }
+            builder.setAttributesToGet(filtered);
+        }
+        if (updatedAfterMillis != null) {
+            builder.setOption(OP_UPDATED_AFTER, updatedAfterMillis);
+        }
+        return builder.build();
     }
 
     static final class GroupMapping {
